@@ -73,6 +73,11 @@ data/components.db-shm
 .claude/
 !.claude/settings.json
 
+# Operator settings for scripts/_openai_key.py: the 1Password reference and
+# keychain entry names. Locators, not secrets — but this repo is public, so
+# they stay on the operator's machine.
+scripts/_openai_key.local
+
 #Deploy local
 deploy/local/
 deploy/.env

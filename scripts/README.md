@@ -129,6 +129,11 @@ environment, and both read the API key from 1Password *at call time* through the
 shared helper `_openai_key.py`. The key is never written to disk, echoed, or
 exported into a long-lived environment variable.
 
+The 1Password reference itself is **not** in the repository. Set
+`VLE_OPENAI_OP_REF=op://<vault>/<item>/<field>` in the environment or in the
+git-ignored file `scripts/_openai_key.local`; the helper's docstring lists the
+optional keychain settings.
+
 Both write down what the external model actually produced. That is the point of
 them: a record you can go back to, including where the model was wrong.
 
