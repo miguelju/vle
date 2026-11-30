@@ -149,10 +149,14 @@ No API token needed thereafter.
    gotcha below). Simplest is to leave the crate allowlist **empty** so the
    token covers all crates the account owns; a stale per-crate allowlist is
    exactly what broke the v0.10.0 CI publish.
-2. Store it in 1Password under `vle-thermo-ci/crates-io/token`.
+2. Store it in a dedicated 1Password vault, and record its reference
+   (`op://<vault>/<item>/<field>`) as the `OP_CRATES_IO_TOKEN_REF` secret of
+   the `crates-io` environment:
+   `gh secret set OP_CRATES_IO_TOKEN_REF --env crates-io`. The reference is a
+   locator, not a credential, but it is not committed — this repo is public.
 3. The release workflow loads it via `1password/load-secrets-action` (SHA-pinned, v4.0.0)
-   using `OP_SERVICE_ACCOUNT_TOKEN` (the single GitHub secret, scoped to the
-   `crates-io` environment).
+   using `OP_SERVICE_ACCOUNT_TOKEN` (the one credential held in GitHub, scoped
+   to the `crates-io` environment).
 
 If crates.io graduates Trusted Publishing out of beta, switch to OIDC
 and delete the secret.
@@ -184,7 +188,7 @@ and publishes in dependency order (vle-units → vle-steam → vle-thermo),
 idempotently — only the token scope needs the one-time widening.
 
 ### 1Password Service Account
-- Vault: `vle-thermo-ci`
+- Vault: one dedicated to this repo's CI (its name is not recorded here)
 - Service Account: read-only on that vault
 - The token lives in `GitHub Settings → Environments → crates-io →
   Environment secrets → OP_SERVICE_ACCOUNT_TOKEN` — an environment secret, so
@@ -193,9 +197,10 @@ idempotently — only the token scope needs the one-time widening.
   then `pbpaste | gh secret set OP_SERVICE_ACCOUNT_TOKEN --env crates-io`.
   Last rotated 2026-10-25.
 
-This is the **only** secret in GitHub. The crates.io token is in the
-1Password vault and resolved at workflow runtime via `op://vault/item/field`
-paths.
+This is the **only** credential in GitHub. The crates.io token is in the
+1Password vault and resolved at workflow runtime from the
+`op://vault/item/field` reference held in the second environment secret,
+`OP_CRATES_IO_TOKEN_REF`.
 
 See `docs/ci.md` for the full CI architecture (`docs/runners/` is historical:
 the repo has had no self-hosted runner since 2026-10-25).

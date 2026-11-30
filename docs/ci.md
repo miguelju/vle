@@ -166,8 +166,10 @@ full release procedure.
   token). It is deliberately an *environment* secret, not a repository one:
   only the `publish-crates` job declares `environment: crates-io`, so no other
   job (and no PR workflow) can read it, and it is released only after the
-  environment's reviewer approves. The crates.io token lives in the
-  1Password vault `vle-thermo-ci` and is loaded at workflow runtime.
+  environment's reviewer approves. The crates.io token lives in a dedicated
+  1Password vault and is loaded at workflow runtime; its `op://` reference is
+  a second secret of the same environment, `OP_CRATES_IO_TOKEN_REF`, so the
+  vault and item names are not in this public repo.
   (Moved from repo level and rotated on 2026-10-25, after the token was found
   on a lab runner host that no longer does vle work.) (Deploy SSH keys / host names are no longer
   needed — deployment moved to a separate private operator repository.)

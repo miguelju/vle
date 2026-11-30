@@ -17,8 +17,9 @@ the reasoning effort, the token counts and the computed cost. Nothing is
 edited: the point of the exercise is a record of what the model actually said,
 including where it was wrong.
 
-The 1Password credential path is shared with ``generate_image.py`` and lives
-in ``scripts/_openai_key.py``.
+The 1Password credential lookup is shared with ``generate_image.py`` and lives
+in ``scripts/_openai_key.py``; the reference itself is an operator setting
+(``VLE_OPENAI_OP_REF``), not committed.
 
 See ``docs/plans/engine/SECOND_OPINION_TRIAL.md``.
 """

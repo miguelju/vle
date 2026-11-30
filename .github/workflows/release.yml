@@ -15,12 +15,14 @@
 # workflow (notebooks or full mode). See PUBLISHING.md.
 #
 # Secrets:
-#   GitHub secret OP_SERVICE_ACCOUNT_TOKEN is the *only* GitHub-side secret,
-#   and it is an environment secret of `crates-io`, not a repo secret: only
-#   publish-crates (which declares that environment, behind its required
-#   reviewer) can read it. The crates.io token is loaded from 1Password at
-#   workflow runtime via 1password/load-secrets-action. See docs/ci.md and
-#   PUBLISHING.md.
+#   GitHub secret OP_SERVICE_ACCOUNT_TOKEN is the *only* credential on the
+#   GitHub side, and it is an environment secret of `crates-io`, not a repo
+#   secret: only publish-crates (which declares that environment, behind its
+#   required reviewer) can read it. The crates.io token is loaded from
+#   1Password at workflow runtime via 1password/load-secrets-action; the
+#   op:// reference it resolves is a second environment secret,
+#   OP_CRATES_IO_TOKEN_REF (a locator, kept out of this public file).
+#   See docs/ci.md and PUBLISHING.md.
 
 name: Release
 
@@ -223,7 +225,21 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CARGO_REGISTRY_TOKEN: op://vle-thermo-ci/crates-io/token
+          # The op://<vault>/<item>/<field> reference is itself an
+          # environment secret: it is a locator, not a credential, but this
+          # repo is public and the vault layout is nobody else's business.
+          # The expression expands to the op:// string before the action
+          # runs, so the action resolves it exactly as it did a literal.
+          CARGO_REGISTRY_TOKEN: ${{ secrets.OP_CRATES_IO_TOKEN_REF }}
+      - name: Check the crates.io token was loaded
+        # With the reference missing, the step above finds nothing to
+        # resolve and succeeds silently; fail here with the reason rather
+        # than as an authentication error halfway through `cargo publish`.
+        run: |
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ] || [ "${CARGO_REGISTRY_TOKEN#op://}" != "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::crates.io token not loaded - is the OP_CRATES_IO_TOKEN_REF secret set on the crates-io environment?"
+            exit 1
+          fi
       - name: cargo publish vle-units
         # vle-units must publish first because vle-thermo depends on it.
         # --no-verify because we already built and tested the wheels in
