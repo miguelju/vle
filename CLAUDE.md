@@ -47,7 +47,7 @@ git diff --cached origin/main \
   || echo "clean: no private details in diff"
 ```
 
-If the grep hits anything, stop and replace it with an `${ENV_VAR}` / `example.com` placeholder before pushing. (The gate used to exclude `deploy/local/` and `deploy/.env`; both were deleted when the JupyterHub deployment moved to the private operator repo, so there is nothing left to exclude — every path in the diff is now scanned.)
+If the grep hits anything, stop and replace it with an `${ENV_VAR}` / `example.com` placeholder before pushing. (The gate used to exclude `deploy/local/` and `deploy/.env`; both were deleted when the JupyterHub deployment moved to the private operator repo (that deployment was itself retired in December 2026), so there is nothing left to exclude — every path in the diff is now scanned.)
 
 **Pre-commit doc-sync gate (`hooks/pre-commit`)**: mechanically enforces the
 *Completion Claims* rule below by comparing the plan documents against what is
@@ -450,7 +450,9 @@ everything else as source plus a build script. It no longer carries a
 deployment: the multi-user Docker/JupyterHub stack that used to live under
 `deploy/` moved to a **separate private operator repository** (an Ansible role
 + a gated deploy workflow), taking `deploy/.env.example`, `deploy/local/` and
-`deploy/scripts/deploy.sh` with it.
+`deploy/scripts/deploy.sh` with it. **That hosted hub was retired in December
+2026 and nothing replaces it**: the notebooks are run from this repository in
+the reader's own Python environment (`distribution/NOTEBOOKS.md`).
 
 The two folders that remain split along that line, and the split is
 load-bearing:
@@ -466,14 +468,13 @@ load-bearing:
 
 See `PUBLISHING.md` for the release flow.
 
-### After a release: refreshing the hub (operator-only, not in this repo)
+### After a release: nothing to deploy
 
 `release.yml` publishes to crates.io + PyPI + GitHub Releases on a `v*` tag and
-**deploys nowhere**. To update the hosted teaching hub, the operator runs the
-gated deploy workflow in a separate private operator repository, choosing
-`mode=notebooks` (content refresh) or `mode=full` (engine rebuild from source).
-Nothing in this repo triggers that — keep it that way (no cross-repo deploy
-coupling).
+**deploys nowhere**. There used to be a hosted teaching hub, refreshed after a
+release by a gated workflow in a separate private operator repository; it was
+retired in December 2026, so a release has no deploy step at all. Keep it that
+way (no cross-repo deploy coupling).
 
 ### Per-milestone artifact workflow
 
@@ -485,8 +486,8 @@ Every milestone that produces a user-facing artifact ends with:
    `distribution/README.md` only if a non-registry channel changed, and
    `deploy/README.md` only if a registry channel changed.
 
-Deploying that notebook to the hub is a **separate operator-side step** in a
-private operator repository, not part of the milestone commit here.
+There is no hub to deploy the notebook to (the hosted hub was retired in
+December 2026); the milestone commit here is the whole delivery.
 
 ### Keep private infrastructure out of committed files
 
@@ -494,8 +495,9 @@ The pre-push gate (see *Release & Push Rules*) blocks real domain names, public
 IPs, Cloudflare Access team names, and TLS key material. In any committed
 example use placeholders — `vle.example.com`, `203.0.113.10` (TEST-NET-3),
 `admin@example.com`, `example.cloudflareaccess.com`, or `${VAR}`. All
-operator-specific values (real hostnames, the tunnel token, cert paths) live
-**only** in a separate private operator repository.
+operator-specific values (real hostnames, the tunnel token, cert paths) lived
+**only** in a separate private operator repository, and the hosted hub they
+belonged to is retired; the rule for this repository is unchanged.
 
 ## Notebook Conventions
 
@@ -521,7 +523,7 @@ the collection works as a coherent learning path for learners working through th
     The cell stays **commented out by default** — the notebook must
     execute top-to-bottom without it being run. The point is to make the
     user's "I want to test against the latest published wheel" path
-    obvious, not to actually do the install on the hub.
+    obvious, not to actually do the install when the notebook runs.
 3. **Context from the research paper** — quote or paraphrase the relevant
    chapter/section/table from `docs/en/research-paper/`, with a relative link
    back to the source. Use blockquotes for direct quotes and cite the chapter:
