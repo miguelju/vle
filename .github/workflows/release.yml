@@ -9,10 +9,10 @@
 #                     from 1Password at runtime; env: crates-io)
 #   gh-release      - creates the GitHub Release and attaches all wheels + sdist
 #
-# Deploying the teaching hub is NO LONGER part of this pipeline. The
-# Docker-Compose JupyterHub stack moved to a separate private operator
-# repository; after a release, refresh the hub from there via its gated deploy
-# workflow (notebooks or full mode). See PUBLISHING.md.
+# This pipeline deploys nowhere. The Docker-Compose JupyterHub stack (the
+# hosted teaching hub) first moved to a separate private operator repository
+# and was retired in December 2026: there is no hosted hub to refresh after a
+# release. See PUBLISHING.md.
 #
 # Secrets:
 #   GitHub secret OP_SERVICE_ACCOUNT_TOKEN is the *only* credential on the

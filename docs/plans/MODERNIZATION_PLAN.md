@@ -327,13 +327,13 @@ An **independent `units/` Rust crate** (sibling to `engine/`) plus a Python comp
 
 ## Deployment Strategy
 
-This repo **publishes** to crates.io + PyPI, and delivers every other channel as source plus a build script. The multi-user JupyterHub + Docker stack that used to live under `deploy/` has been **moved to a separate private operator repository** (an Ansible role + a gated deploy workflow that deploys to both hub hosts as a hot standby), taking `deploy/.env.example`, `deploy/local/` and `deploy/scripts/deploy.sh` with it. See `CLAUDE.md` → *Deployment Rules*.
+This repo **publishes** to crates.io + PyPI, and delivers every other channel as source plus a build script. The multi-user JupyterHub + Docker stack that used to live under `deploy/` has been **moved to a separate private operator repository** (an Ansible role + a gated deploy workflow that deploys to both hub hosts as a hot standby), taking `deploy/.env.example`, `deploy/local/` and `deploy/scripts/deploy.sh` with it. **That hosted hub was retired in December 2026**; nothing is deployed anywhere now. See `CLAUDE.md` → *Deployment Rules*.
 
 The two remaining folders split along the publish/build-recipe line:
   - [`deploy/`](../../deploy/README.md) — **registries only**: `README.md` (PyPI + crates.io) and `scripts/publish-{crate,pypi}.sh` (the operator escape hatch; CI publishes directly, never through these)
   - [`distribution/`](../../distribution/README.md) — **every non-registry channel**: `README.md` (notebooks, Swift, Kotlin, WebAssembly, the parked C#/.NET route) and `NOTEBOOKS.md` (host-agnostic notebook guide)
 
-Each non-completed milestone (8–11) that ships a user-facing artifact ends with two steps after validation tests pass: (1) create a milestone notebook following CLAUDE.md *Notebook Conventions*, and (2) update the `distribution/NOTEBOOKS.md` catalogue. Tagging a release auto-publishes to PyPI + crates.io; refreshing the hosted teaching hub is a separate operator step in a private operator repository, not part of the release. Milestone 11 adds a Chapter IV walkthrough notebook.
+Each non-completed milestone (8–11) that ships a user-facing artifact ends with two steps after validation tests pass: (1) create a milestone notebook following CLAUDE.md *Notebook Conventions*, and (2) update the `distribution/NOTEBOOKS.md` catalogue. Tagging a release auto-publishes to PyPI + crates.io; there is no deploy step (the hosted teaching hub was retired in December 2026). Milestone 11 adds a Chapter IV walkthrough notebook.
 
 ---
 
@@ -538,7 +538,7 @@ vle/
 - **First PyO3 module**: `engine/src/py_bindings.rs` exposes `version()` and the four enum types (`CubicEos`, `ActivityModel`, `MixingRule`, `SatPressureModel`) as `#[pyclass(eq, eq_int)]`. From this phase forward the **PyO3 Bindings Rule** (CLAUDE.md) is in force: every later milestone that adds Rust functionality also exposes it via PyO3 in the same commit series.
 - **abi3 wheels**: PyO3 `abi3-py311` feature in `engine/Cargo.toml` (`abi3-py310` until v0.17.0); one wheel per (OS, arch) covers CPython 3.11+ including unreleased versions. Boundary-crossing overhead is negligible for VLE's workload (Python calls the engine once per `flash(...)`; the heavy work stays in Rust).
 - **Secrets via 1Password Service Accounts**: a single GitHub secret (`OP_SERVICE_ACCOUNT_TOKEN`, an environment secret of `crates-io` since 2026-10-25) loads the crates.io token at workflow runtime via `1password/load-secrets-action@v2`. The `op://vault/item/field` reference it resolves is a second environment secret (`OP_CRATES_IO_TOKEN_REF`) rather than a committed path — a locator, not a value, but kept out of the public repo since 2026-11-30.
-- **Auto-deploy (historical)**: M5 originally shipped a `deploy-sandbox` job that SSHed to two sandbox hosts via a `/usr/local/bin/vle-deploy` force-command wrapper. This was **removed** when the JupyterHub deployment moved to a separate private operator repository; the release pipeline now publishes only, and the hub is deployed from there (see *Deployment Strategy*).
+- **Auto-deploy (historical)**: M5 originally shipped a `deploy-sandbox` job that SSHed to two sandbox hosts via a `/usr/local/bin/vle-deploy` force-command wrapper. This was **removed** when the JupyterHub deployment moved to a separate private operator repository; the release pipeline now publishes only. The hub was then deployed from that repository until it was retired in December 2026 (see *Deployment Strategy*).
 - **Public docs**: `docs/ci.md` (developer overview, ephemerality table, fork-PR guard), `docs/runners/linux-setup.md` (Proxmox LXC + Docker + `myoung34/github-runner` ephemeral), `docs/runners/macos-setup.md` (Mac mini M1 launchd service + toolchain bootstrap — **retired** in v0.12.0).
 
 ### Phase 6: Numerics *(Milestone 6)*
@@ -696,7 +696,7 @@ Notebooks 01–08 are produced by the milestone that builds the underlying featu
 
 - **10_chapter4_validation_walkthrough**: Single end-to-end notebook that narrates every section of [`chapter-4-validation.md`](../en/research-paper/chapter-4-validation.md). For each of §4.1–§4.7 it quotes the research-paper text, runs the `vle` library against the referenced table (4.1–4.12), reports absolute and percent error against published values, and presents ≥2 user exercises (e.g. "repeat the kij regression for a different binary pair").
 
-Refreshing the hosted teaching hub after a release remains a separate, optional operator step in a private operator repository, not part of this milestone — see `CLAUDE.md` → *Deployment Rules*.
+There is no hosted teaching hub to refresh after a release (it was retired in December 2026) — see `CLAUDE.md` → *Deployment Rules*.
 
 **Notebook-to-milestone map (produced incrementally through Milestones 4–9):**
 
