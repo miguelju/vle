@@ -334,7 +334,7 @@ fn boiling_point_unchecked(tb: f64, p_mmhg: f64, watson_k: Option<f64>) -> Optio
     let tb_uncorrected = tb - watson_correction(tb, p_mmhg, watson_k);
     let c = 0.3861 * q - 0.000_516_06;
     let denom = 748.1 * q - tb_uncorrected * c;
-    (denom > 0.0).then(|| tb_uncorrected / denom)
+    (denom > 0.0).then_some(tb_uncorrected / denom)
 }
 
 /// The closed-form branch-wise inversion. `None` if no branch admits a root
