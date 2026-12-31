@@ -118,7 +118,7 @@ Resulting wheel filenames look like
 of life.)
 
 Tests run inside each built wheel via cibuildwheel's
-`test-command = "pytest {project}/tests"` setting, so a regression in
+`test-command = "pytest {package}/tests"` setting, so a regression in
 the Python ↔ Rust boundary fails CI even when pure-Rust `cargo test`
 passes.
 
@@ -143,9 +143,8 @@ The `release.yml` workflow then:
    from 1Password).
 4. Creates a GitHub Release and attaches all wheels + sdist.
 
-The pipeline **publishes only — it deploys nowhere.** The teaching hub is
-refreshed separately from a private operator repository (a gated deploy
-workflow); nothing in this repository triggers it.
+The pipeline **publishes only — it deploys nowhere.** The hosted
+teaching hub it once fed was retired in December 2026.
 
 End-to-end clock from `git push origin vX.Y.Z` to "PyPI install works"
 is typically 5–15 min. See [PUBLISHING.md](../PUBLISHING.md) for the

@@ -137,5 +137,5 @@ Default atmospheric pressure for gauge conversions: **101.325 kPa**
 - Rust: `cd units && cargo test` — 18 integration + 3 unit tests
   (compile-time dimensional safety is provided by `uom` upstream)
 - Python: `PYTHONPATH=python/src python -m pytest python/tests/test_units.py
-  python/tests/test_units_parity.py` — 54 tests including a golden-value
+  python/tests/test_units_parity.py` — 57 tests including a golden-value
   parity table against the Rust crate

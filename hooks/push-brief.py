@@ -68,7 +68,7 @@ DOC_MAP: list[tuple[str, list[str], list[str]]] = [
     (
         "units crate",
         ["units/src/*", "units/Cargo.toml"],
-        ["docs/en/units/dimensional-analysis.md", "README.md"],
+        ["units/README.md", "docs/en/units/dimensional-analysis.md", "README.md"],
     ),
     (
         "WebAssembly wrapper",

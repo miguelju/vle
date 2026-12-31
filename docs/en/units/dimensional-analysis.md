@@ -535,7 +535,7 @@ Gauge ↔ absolute pressure conversion is **not** a typed-quantity operation —
 the runtime offset depends on the operator-configurable atmospheric pressure.
 It lives on the runtime [`UnitRegistry`] (§7), which carries
 `atmospheric_pressure_kpa()` and exposes
-[`set_atmospheric_pressure`](#34-pressure-absolute-vs-gauge) for runtime
+[`set_atmospheric_pressure`](#34-absolute-pressure-vs-gauge-pressure--a-critical-distinction) for runtime
 overrides. The convenience constant `vle_units::P_ATM_STANDARD_KPA` (101.325)
 is provided for explicit standard-condition callers but is **never** used as
 a hidden default anywhere in the stack.

@@ -9,7 +9,7 @@
 # crates.io page/README, its own version, published alongside `vle-thermo`.
 [package]
 name = "vle-steam"
-description = "IAPWS-IF97 industrial water/steam thermodynamic properties (steam tables): regions 1-5, saturation line, backward equations"
+description = "IAPWS-IF97 industrial water/steam thermodynamic properties (steam tables): regions 1-5, saturation line, backward equations, transport properties"
 readme = "README.md"
 keywords = ["steam", "iapws", "if97", "thermodynamics", "water"]
 categories = ["science", "mathematics"]

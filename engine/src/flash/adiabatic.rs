@@ -62,7 +62,12 @@ fn cubic_pair(spec: &SystemSpec) -> Result<(CubicEos, CubicEos), FlashError> {
 }
 
 /// Stream molar enthalpy at `(t, p)` for a converged flash split, in
-/// **kJ/kmol**: `β·H_vapor(y) + (1−β)·H_liquid(x)` (ideal + EOS departure).
+/// **kJ/kmol**: `β·H(y) + (1−β)·H_liquid(x)` (ideal + EOS departure).
+///
+/// `y` is evaluated on the vapor root, except where the state has a lower-Gibbs
+/// liquid root for it: then the split is liquid–liquid (or the feed a liquid)
+/// and the vapor root's enthalpy, a heat of vaporization too high, would belong
+/// to a phase that is not there (`OPTIMIZATION_PLAN_PART1.md` §23).
 fn stream_enthalpy(
     spec: &SystemSpec,
     t: f64,
@@ -85,12 +90,18 @@ fn stream_enthalpy(
         &[],
     )
     .map_err(to_thermo)?;
+    let y_root = if res.two_phase {
+        crate::mixture::single_phase_label(&spec.mixture_spec(ve), t, p, &res.y)
+            .map_err(to_thermo)?
+    } else {
+        PhaseId::Vapor
+    };
     let (h_vap, _) = phase_enthalpy_entropy(
         &spec.mixture_spec(ve),
         t,
         p,
         &res.y,
-        PhaseId::Vapor,
+        y_root,
         t_ref,
         p_ref,
         &[],
@@ -303,6 +314,59 @@ mod tests {
         .unwrap();
         assert!((out.enthalpy - target).abs() < 1e-3);
         assert!(out.t > 420.0 && out.t < 480.0);
+    }
+
+    #[test]
+    fn a_liquid_liquid_split_is_not_given_a_vapor_enthalpy() {
+        // §23: CO₂/n-butane 60/40 at 200 K, 1 000 kPa splits into two liquids,
+        // and the CO₂-rich one also has a metastable vapor root. H(T) must run
+        // smoothly from the split into the single liquid above it; with `y`
+        // on the vapor root it would jump by a heat of vaporization.
+        let mk = |name: &str, tc, pc, omega| Component {
+            name: name.into(),
+            tc,
+            pc,
+            omega,
+            cp_coeffs: [4.0, 5.0e-3, 0.0, 0.0, 0.0],
+            ..Component::default()
+        };
+        let comps = [
+            mk("carbon dioxide", 304.12, 7374.0, 0.225),
+            mk("n-butane", 425.12, 3796.0, 0.200),
+        ];
+        let kij = vec![vec![0.0, 0.15], vec![0.15, 0.0]];
+        let mut spec = pr(&comps);
+        spec.kij = &kij;
+        let z = [0.6, 0.4];
+        let h = |t: f64| {
+            let r = flash_isothermal(&spec, t, 1000.0, &z, 1e-10, 200).unwrap();
+            let h = stream_enthalpy(&spec, t, 1000.0, &r, 298.15, 101.325).unwrap();
+            (r.two_phase, h)
+        };
+        assert!(h(200.0).0, "premise: two liquids at 200 K");
+        assert!(!h(228.0).0, "premise: one liquid at 228 K");
+        let mut prev = h(200.0).1;
+        for i in 1..=56 {
+            let now = h(200.0 + 0.5 * i as f64).1;
+            let step = now - prev;
+            assert!(step > 0.0 && step < 500.0, "step {i}: {step} kJ/kmol");
+            prev = now;
+        }
+        // And the PH flash recovers a temperature inside the split.
+        let out = flash_adiabatic(
+            &spec,
+            1000.0,
+            &z,
+            h(210.0).1,
+            298.15,
+            101.325,
+            200.0,
+            228.0,
+            1e-4,
+            200,
+        )
+        .unwrap();
+        assert!((out.t - 210.0).abs() < 1e-3, "T = {}", out.t);
     }
 
     #[test]

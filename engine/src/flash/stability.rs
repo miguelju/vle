@@ -461,7 +461,8 @@ pub(crate) fn screen_proves_instability(min_tm: f64) -> bool {
 }
 
 /// Smallest pure-trial tangent-plane distance above which a single-phase
-/// exit is accepted without the full stability test.
+/// exit far from Wilson's bubble/dew window is accepted without the full
+/// stability test (near that window the test always runs, §23).
 ///
 /// The screen proves instability only for a near-pure incipient phase. On the
 /// PR water/hydrocarbon sweep it left 31 splits whose incipient phase is a

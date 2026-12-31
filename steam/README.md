@@ -28,6 +28,8 @@ embedded build.
   quality logic.
 - **Backward equations** `T(p,h)` / `T(p,s)` for non-iterative PH/PS flash
   (throttling valves, isentropic turbines).
+- **Transport properties** — viscosity (R12-08), thermal conductivity (R15-11,
+  critical enhancement included) and surface tension (R1-76).
 - **Analytic derivatives throughout** (never finite differences) — enthalpy,
   entropy, `cp`, `cv`, and speed of sound from the exact Gibbs/Helmholtz
   derivatives.

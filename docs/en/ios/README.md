@@ -280,7 +280,10 @@ concern — do it in Swift (see `Extensions.swift` for °C/bar conveniences).
   `InvalidInput`, `Flash`, `Steam` — with a message.
 
 Deliberately *not* exported in v1: kij regression, phase envelopes, batch
-APIs, unit-string parsing (see IOS_FFI_PLAN.md §3).
+APIs, unit-string parsing (see IOS_FFI_PLAN.md §3). Also not exported:
+critical point, adiabatic and free-water flash, stability, the
+petroleum/refinery modules, steam transport properties, and the
+Grayson–Streed / Braun K10 liquid models.
 
 ## 8. Extending the API
 
