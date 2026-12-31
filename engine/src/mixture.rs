@@ -396,8 +396,46 @@ impl<D: DualNum<f64> + Copy> Default for MixtureParams<D> {
     }
 }
 
+/// Reject one mirrored pair of an interaction matrix that is not symmetric.
+/// The tolerance only absorbs the rounding of a computed matrix.
+fn check_kij_pair(i: usize, j: usize, kij: f64, kji: f64) -> Result<(), MixError> {
+    if (kij - kji).abs() <= 1e-12 {
+        return Ok(());
+    }
+    Err(MixError::Unsupported(format!(
+        "kij must be symmetric for this mixing rule, but kij[{i}][{j}] = {kij} and \
+         kij[{j}][{i}] = {kji}; only IIVDW takes an asymmetric matrix"
+    )))
+}
+
+/// Reject an asymmetric `kij` for every rule but `IIVDW`.
+///
+/// The quadratic mixing rule's fugacity expression assumes `kᵢⱼ = kⱼᵢ`. With
+/// one triangle filled in, the mixture parameter is the average of the two
+/// but its composition derivatives are not, so the fugacities break the
+/// Gibbs–Duhem equation: CO₂/n-butane bubble pressures of 3 950 and 1 856 kPa
+/// for two matrices that both average to the symmetric one's 2 596 kPa.
+///
+/// The flash and saturation solvers check this when they build their
+/// per-(T, P) cache. A caller of the uncached functions (`ln_phi_mix`, …)
+/// should call it, or [`crate::flash::SystemSpec::validate`], once.
+///
+/// # Errors
+/// [`MixError::Unsupported`] naming the first pair that differs.
+pub fn check_kij_symmetric(rule: MixingRule, kij: &[Vec<f64>]) -> Result<(), MixError> {
+    if rule == MixingRule::IIVDW {
+        return Ok(());
+    }
+    for (i, row) in kij.iter().enumerate() {
+        for (j, &k) in row.iter().enumerate().take(i) {
+            check_kij_pair(i, j, k, kij[j][i])?;
+        }
+    }
+    Ok(())
+}
+
 /// Validate the spec against the input sizes and rule/EOS pairing rules.
-fn validate(spec: &MixtureSpec, x_len: usize) -> Result<(), MixError> {
+pub(crate) fn validate(spec: &MixtureSpec, x_len: usize) -> Result<(), MixError> {
     let n = spec.components.len();
     if n != x_len {
         return Err(MixError::Dimension(format!(
@@ -420,6 +458,13 @@ fn validate(spec: &MixtureSpec, x_len: usize) -> Result<(), MixError> {
             "mixing rule {:?} requires an activity model (GeSpec)",
             spec.rule
         )));
+    }
+    if let (true, Some(ge)) = (ge_based, spec.ge) {
+        crate::activity::check_inputs(ge.model, n, ge.aij, ge.alpha, ge.vl, ge.delta)
+            .map_err(MixError::Unsupported)?;
+    }
+    for comp in spec.components {
+        crate::eos::check_component(spec.eos, comp).map_err(MixError::Unsupported)?;
     }
     if ge_based && spec.eos.is_three_parameter() {
         return Err(MixError::Unsupported(format!(
@@ -1398,12 +1443,21 @@ impl TpCache {
     /// cached evaluations below can skip it.
     pub fn new(spec: &MixtureSpec, t: f64, p: f64) -> Result<Self, MixError> {
         validate(spec, spec.components.len())?;
+        let kij = KijIndex::build(spec.kij);
+        // Only the non-zero entries need their mirror checked, so this costs
+        // O(nnz) on top of the scan that has just been made.
+        if spec.rule != MixingRule::IIVDW {
+            for e in &kij.entries {
+                let (i, j) = (e.i as usize, e.j as usize);
+                check_kij_pair(i, j, e.kij, spec.kij[j][i])?;
+            }
+        }
         Ok(Self {
             eos: spec.eos,
             t,
             p,
             pure: pure_params(spec.eos, spec.rule, t, p, spec.components),
-            kij: KijIndex::build(spec.kij),
+            kij,
         })
     }
 

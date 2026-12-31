@@ -192,6 +192,7 @@ class System:
             ``MixingRule`` instance. Default ``"classical"``.
         kij: Binary interaction parameters — an n×n matrix, or a single float
             for a binary (broadcast to a symmetric 2×2 with zero diagonal).
+            Must be symmetric except with ``mixing_rule="2vdw"``.
         aij: Activity-model interaction matrix (n×n), used by γ-models. For
             NRTL these are the interaction energies ``gᵢⱼ − gⱼⱼ`` in **kJ/kmol**.
         alpha: NRTL non-randomness matrix (n×n, symmetric, dimensionless; a
@@ -199,6 +200,12 @@ class System:
             ignored by every other model.
         t_ref: Ideal-gas enthalpy/entropy reference temperature in **K**.
         p_ref: Ideal-gas reference pressure in **kPa absolute**.
+
+    Raises:
+        ValueError: If a selected model lacks a parameter it needs — ``aij``
+            for an activity model, ``alpha`` for NRTL, a positive liquid
+            volume for Wilson, the component constants an EOS variant reads —
+            or if Margules is given anything but a binary.
     """
 
     def __init__(
@@ -266,6 +273,10 @@ class System:
             mws=[c.mw for c in comps],
             watson_ks=[c.watson_k for c in comps],
             zras=[c.zra for c in comps],
+            # Constants only some EOS variants read.
+            zcs=[c.zc for c in comps],
+            prsv_k1s=[c.prsv_k1 for c in comps],
+            polar=[[c.m_polar, c.n_polar, c.g_polar] for c in comps],
         )
 
     # ── Construction helpers ──────────────────────────────────────────────

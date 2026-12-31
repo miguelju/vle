@@ -930,6 +930,14 @@ fn ss_gdem(
                 continue;
             }
             Err(FlashError::NoRachfordRiceRoot { .. }) => {
+                // Rachford–Rice skips a NaN Kᵢ, so it cannot report one. A
+                // verdict built on it is not an answer.
+                if ws.k.iter().any(|k| k.is_nan()) {
+                    return Err(FlashError::Thermo(format!(
+                        "a K-value is NaN at T = {t} K, P = {p} kPa: K = {:?}",
+                        &ws.k[..]
+                    )));
+                }
                 if check_single_phase {
                     if let Some(r) = single_phase_check(spec, cache, t, p, z, tol, max_iter) {
                         return r;

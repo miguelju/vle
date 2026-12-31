@@ -446,18 +446,21 @@ fn ol_coeffs(eos: CubicEos) -> ([f64; 10], f64) {
 
 /// OL SumHk(Tr) = (1 − L)^E · Σ hₖ·(−L)^k, L = ln(P_sat,r / Tr). Returns `None`
 /// if the component's saturation model can't evaluate (e.g. missing coeffs).
-fn ol_sumhk(eos: CubicEos, tr: f64, comp: &Component) -> Option<f64> {
+///
+/// Generic over the scalar type, so a dual number seeded on temperature
+/// carries `dPsat/dT` through the α function.
+fn ol_sumhk<D: DualNum<f64> + Copy>(eos: CubicEos, tr: D, comp: &Component) -> Option<D> {
     let (h, e_exp) = ol_coeffs(eos);
     let t = tr * comp.tc;
-    let pr = crate::saturation::reduced_psat(comp.sat_model, comp, t).ok()?;
+    let pr = crate::saturation::psat_generic(comp.sat_model, comp, t).ok()? / comp.pc;
     let arg = -(pr / tr).ln(); // −L
-    let mut sum = 0.0;
-    let mut argk = 1.0; // arg^0
+    let mut sum = D::from(0.0);
+    let mut argk = D::from(1.0); // arg^0
     for hk in h {
         argk *= arg; // arg^k
-        sum += hk * argk;
+        sum += argk * hk;
     }
-    Some((1.0 + arg).powf(e_exp) * sum)
+    Some((arg + 1.0).powf(e_exp) * sum)
 }
 
 /// OL (SumHk, dSumHk/dTr). dα/dTr is analytical given dP_sat/dT (which is
@@ -487,6 +490,36 @@ fn ol_sumhk_and_deriv(eos: CubicEos, tr: f64, comp: &Component) -> Option<(f64, 
     let s = base * psum;
     let ds_dtr = (dbase * psum + base * dpsum) * darg_dtr;
     Some((s, ds_dtr))
+}
+
+/// Check that `comp` carries the component-specific constants `eos` reads.
+///
+/// They default to zero, and at zero these α functions are not a degraded
+/// approximation but a wrong one: the four Mathias–Naumann-type variants give
+/// α ≡ 1 at every temperature (n-hexane then boils at 488 or 433 kPa instead
+/// of 101), and VdW–Valderrama's ω·Zc terms vanish. PRSV is not checked:
+/// `prsv_k1 = 0` is its published fallback for a compound without a fit.
+///
+/// # Errors
+/// A message naming the variant, the component and the missing field.
+pub fn check_component(eos: CubicEos, comp: &Component) -> Result<(), String> {
+    use CubicEos::*;
+    let missing = match eos {
+        VdWVald1989 if comp.zc <= 0.0 => "a critical compressibility factor (zc)",
+        RKSmn1980 | PRMmn1989 if comp.m_polar == 0.0 && comp.n_polar == 0.0 => {
+            "the fitted constants m_polar and n_polar"
+        }
+        RKSATmn1995 | PRATmng1997
+            if comp.m_polar == 0.0 && comp.n_polar == 0.0 && comp.g_polar == 0.0 =>
+        {
+            "the fitted constants m_polar, n_polar and g_polar"
+        }
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "{eos:?} needs {missing} for component {:?}",
+        comp.name
+    ))
 }
 
 /// α(Tr) — the temperature-dependent multiplier on the attractive term.
@@ -680,14 +713,11 @@ fn sw_m_generic<D: DualNum<f64> + Copy>(w: f64, tr: D) -> D {
 /// α, **dimensionless**.
 ///
 /// # Coverage
-/// Every variant except the OL family is genuinely generic (pure `DualNum`
-/// arithmetic). The saturation-coupled OL family (VdWOL1998/RKOL1998/PROL1998)
-/// is **value-lifted** from the scalar [`alpha`] with a zero derivative slot —
-/// its α depends on the reduced saturation pressure through the saturation
-/// layer, which is not part of this generic path. OL is out of scope for the
-/// derivative APIs (they gate on classical/2-parameter or dual over the
-/// GE-cubic path), so this is a deliberate, documented limitation, not a
-/// silent one; do not route OL through a T-derivative and trust the slope.
+/// Every variant, the saturation-coupled OL family (VdWOL1998 / RKOL1998 /
+/// PROL1998) included: its α goes through [`crate::saturation::psat_generic`].
+/// Until 2026-12-31 the OL α was lifted from the scalar path with a **zero**
+/// derivative, and every temperature derivative, enthalpy-consistent Cp and
+/// partial molar enthalpy built on it was wrong.
 pub fn alpha_generic<D: DualNum<f64> + Copy>(eos: CubicEos, tr: D, comp: &Component) -> D {
     use CubicEos::*;
     let w = comp.omega;
@@ -747,9 +777,12 @@ pub fn alpha_generic<D: DualNum<f64> + Copy>(eos: CubicEos, tr: D, comp: &Compon
             inner * inner
         }
         VdWOL1998 | RKOL1998 | PROL1998 => {
-            // Saturation-coupled: value-lifted from the scalar path (see the
-            // doc comment). Correct value, zero derivative slot.
-            D::from(alpha(eos, tr.re(), comp))
+            // Saturation-coupled; NaN if the saturation model cannot evaluate,
+            // as on the scalar path.
+            match ol_sumhk(eos, tr, comp) {
+                Some(sum) => tr * (sum + 1.0),
+                None => D::from(f64::NAN),
+            }
         }
         SchmidtWenzel => {
             let s = -tr.sqrt() + 1.0;

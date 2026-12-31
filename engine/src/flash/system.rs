@@ -85,6 +85,59 @@ impl<'a> SystemSpec<'a> {
         })
     }
 
+    /// Check the liquid's activity model against [`crate::activity::check_inputs`].
+    /// Free for a cubic or ideal liquid.
+    fn check_activity(&self) -> Result<(), FlashError> {
+        match self.liquid {
+            LiquidModel::Activity(model) => crate::activity::check_inputs(
+                model,
+                self.n(),
+                self.aij,
+                self.alpha,
+                self.vl,
+                self.delta,
+            )
+            .map_err(FlashError::InvalidInput),
+            _ => Ok(()),
+        }
+    }
+
+    /// Check that every selected model has the parameters it needs: the
+    /// activity model's matrices, volumes and solubility parameters, the EOS
+    /// variant's component constants, and a symmetric `kij`.
+    ///
+    /// Call it once after building a spec to get the error at construction.
+    /// The solvers make the same checks themselves (all but the symmetry of
+    /// `kij` also in the property functions), so skipping it is not unsafe.
+    ///
+    /// # Errors
+    /// [`FlashError::InvalidInput`] naming the model and what it lacks.
+    pub fn validate(&self) -> Result<(), FlashError> {
+        self.check_activity()?;
+        use crate::mixture::MixError;
+        let mut cubics = [None, None];
+        if let VaporModel::Cubic(eos) = self.vapor {
+            cubics[0] = Some(eos);
+        }
+        if let LiquidModel::Cubic(eos) = self.liquid {
+            cubics[1] = Some(eos);
+        }
+        // `flatten` skips the `None`s: only the phases a cubic models.
+        for eos in cubics.into_iter().flatten() {
+            let spec = self.mixture_spec(eos);
+            crate::mixture::validate(&spec, self.n())
+                .and_then(|()| crate::mixture::check_kij_symmetric(spec.rule, spec.kij))
+                .map_err(|e| match e {
+                    // Their text alone: this error adds its own prefix.
+                    MixError::Dimension(m) | MixError::Unsupported(m) => {
+                        FlashError::InvalidInput(m)
+                    }
+                    other => FlashError::InvalidInput(other.to_string()),
+                })?;
+        }
+        Ok(())
+    }
+
     /// `MixtureSpec` for a cubic phase using the given EOS. Exposed to the
     /// energy-based flash drivers (adiabatic, critical point) that need the
     /// mixture layer directly.
@@ -157,6 +210,7 @@ impl SystemTpCache {
     /// [`FlashError::Thermo`] if a saturation or fugacity evaluation needed for
     /// the γ-φ constants fails, or the mixture layer rejects the spec.
     pub(crate) fn new(spec: &SystemSpec, t: f64, p: f64) -> Result<Self, FlashError> {
+        spec.check_activity()?;
         let n = spec.n();
         let build = |eos| {
             crate::mixture::TpCache::new(&spec.mixture_spec(eos), t, p)
@@ -601,6 +655,7 @@ pub fn ln_k_values_into(
             out.len()
         )));
     }
+    spec.check_activity()?;
     // Vapor ln φ̂ lands in `out` first, then each branch subtracts it in place
     // — one N-wide scratch buffer instead of two owned vectors per call.
     // `Scratch` stays inline (no heap) for the mixture sizes this engine
@@ -1187,7 +1242,8 @@ fn k_values_with_derivs_impl(
 ///   (dPsatᵢ/dT)/Psatᵢ` per component, **plus** the excess Hᴱ/Sᴱ. This is the
 ///   Ref (4) `TERMOIII.PAS:283/294` path Phase 14 deferred —
 ///   `// Ref (4): Da Silva & Báez (1989), legacy/pascal/TERMOIII.PAS`. The
-///   entropy assembles in parallel with `ΔS_vap,ᵢ = ΔH_vap,ᵢ/T`.
+///   entropy assembles in parallel, with each component condensing at its own
+///   saturation pressure: `ΔS_vap,ᵢ = ΔH_vap,ᵢ/T + R·ln(Psatᵢ/P)`.
 ///
 /// Returns `(H [kJ/kmol], S [kJ/(kmol·K)])`.
 #[allow(clippy::too_many_arguments)]
@@ -1206,6 +1262,14 @@ pub fn phase_enthalpy_entropy(
         excess_h_s, ideal_enthalpy_mix, ideal_entropy_mix, phase_enthalpy_entropy as eos_hs,
     };
     const R: f64 = 8.31451; // kJ/(kmol·K)
+    if comp.len() != spec.n() {
+        return Err(FlashError::Dimension(format!(
+            "components={}, comp={}",
+            spec.n(),
+            comp.len()
+        )));
+    }
+    spec.check_activity()?;
 
     // Which phase model is active for this call?
     let cubic_eos = match phase {
@@ -1265,7 +1329,11 @@ pub fn phase_enthalpy_entropy(
                     .map_err(|e| FlashError::Thermo(e.to_string()))?;
                 let dh_vap = R * t * t * dpsat_dt / psat_i;
                 h_cond += z_i * dh_vap;
-                s_cond += z_i * (dh_vap / t); // ΔS_vap = ΔH_vap/T
+                // ΔS_vap = ΔH_vap/T holds at the component's own Psat, so the
+                // ideal gas is first taken from P to Psatᵢ: −R·ln(Psatᵢ/P).
+                // That cancels the −R·ln P of `s_ideal`: the entropy of this
+                // incompressible-liquid model does not depend on P.
+                s_cond += z_i * (dh_vap / t + R * (psat_i / p).ln());
             }
             // Excess (0 for the ideal solution).
             let (he, se) = match spec.liquid {
@@ -1463,6 +1531,7 @@ pub fn phase_cp(
     use crate::energy::{ideal_cp, phase_cp as eos_cp};
     use crate::saturation::condensation_cp;
 
+    spec.check_activity()?;
     let n = spec.n();
     if comp.len() != n {
         return Err(FlashError::Dimension(format!(

@@ -220,7 +220,7 @@ packaging, not architecture, and it lives in the app repo, not here:
 Three rungs, all local (`scripts/build-wasm.sh` runs the first two):
 
 ```sh
-cargo test -p vle-wasm        # host-side: logic, parsing, validation (22 tests)
+cargo test -p vle-wasm        # host-side: logic, parsing, validation (23 tests)
 wasm-pack test --node wasm    # the real JS↔wasm boundary in Node (6 smoke tests)
 ```
 

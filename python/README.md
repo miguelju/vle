@@ -47,7 +47,7 @@ and a vectorized numpy **batch API** that releases the GIL (a 200 000-point
 isothermal flash sweep runs in ~60 ms). kij/Aij parameter regression is available
 as the lower-level `vle._engine.fit_kij_py` / `fit_aij_py`. The bundled component database (25
 compounds with ideal-gas Cp°/R coefficients), IAPWS-IF97 steam tables, CLI and
-units layer round it out. 553 Python tests and 556 Rust tests back it, and the
+units layer round it out. 588 Python tests and 559 Rust tests back it, and the
 numbers are checked against the published Chapter IV tables of the thesis this
 engine derives from — 21 executable notebooks reproduce them.
 
@@ -56,6 +56,8 @@ Python surface has been stable across the last several releases, and the
 underlying Rust crate still reserves the right to change shape before 1.0. The
 numerical core is settled.
 **On `main`, not released yet.** `flash_pt` no longer returns "single phase" for azeotropic mixtures that are two-phase (ethane/CO₂ 50/50 failed at most of its two-phase points; 705 wrong answers on a 132 000-point sweep of eleven binaries, now 0), and it finds cold liquid–liquid splits such as CO₂/n-butane. In a liquid–liquid result `y` is the phase with the larger molar volume and `beta` its mole fraction. Cost: a two-component liquid flash near the bubble point takes 5.2 µs instead of 2.9 µs, the benchmarked adiabatic flash 16.3 µs instead of 12.9 µs. Through `0.20.1`, check a surprising single-phase answer with `System.stability`.
+
+Also on `main`: **wrong numbers fixed** — the liquid entropy of activity-model and ideal-solution systems (it depended on pressure; H and Cp were right), `phase_cp` and every temperature derivative with the OL-family EOS (Cp up to 23 % low), and `VdWVald1989`, which ignored the critical compressibility. `flash_ph` now solves a pure fluid between its bubble and dew enthalpy. `Component` gains `prsv_k1`, `m_polar`, `n_polar` and `g_polar`. **Behaviour change:** `System(...)` raises `ValueError` when a model lacks a parameter it needs (`aij`, `alpha`, a liquid volume for Wilson, δ for Scatchard–Hildebrand, the constants of `RKSmn1980`, `PRMmn1989`, `RKSATmn1995` and `PRATmng1997`), when Margules gets other than two components, and when `kij` is not symmetric (except with `"2vdw"`); the property methods reject compositions that do not sum to 1.
 
 `0.20.1` is a **performance fix** for `0.20.0`: `flash_pt` over a whole P–T phase map was 1.2–2.2× slower than on `0.19.0` when one component made up more than about 74 % of the feed (a 96 × 64 map of a 75 %-methane five-component mixture: 99 ms → 220 ms). The stability test behind single-phase answers now stops a trial phase that is converging back onto the feed; that map is back at 99 ms, `System.stability` on a stable feed is about 3.5× faster, and answers are unchanged except that some near-critical points that raised "did not converge" now return their single-phase answer. `critical_point` keeps the cost of the root checks added in `0.20.0` (about 34 µs on a binary, 6 µs before).
 

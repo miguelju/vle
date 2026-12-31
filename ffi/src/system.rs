@@ -256,7 +256,8 @@ impl From<LiquidSpec> for eos::LiquidModel {
 pub struct SystemOptions {
     /// kij matrix (N×N) for cubic phases; empty ⇒ all-zero.
     pub kij: Vec<Vec<f64>>,
-    /// Activity binary-parameter matrix (N×N); empty ⇒ all-zero.
+    /// Activity binary-parameter matrix (N×N). Required by every activity
+    /// model except the ideal solution and Scatchard-Hildebrand.
     pub aij: Vec<Vec<f64>>,
     /// NRTL non-randomness matrix αᵢⱼ (N×N, symmetric); empty ⇒ ignored.
     pub alpha: Vec<Vec<f64>>,
@@ -431,7 +432,7 @@ impl VleSystem {
             opts.delta
         };
 
-        Ok(Arc::new(VleSystem {
+        let system = VleSystem {
             components,
             vapor: vapor.into(),
             liquid: liquid.into(),
@@ -442,7 +443,11 @@ impl VleSystem {
             vl,
             delta,
             ge_model: opts.ge_model.map(Into::into),
-        }))
+        };
+        // A selected model that lacks a parameter it needs is an error here,
+        // not in the first calculation.
+        system.spec().validate()?;
+        Ok(Arc::new(system))
     }
 }
 
@@ -782,6 +787,22 @@ mod tests {
             LiquidSpec::IdealSolution,
             MixingRuleKind::Classical,
             Some(opts),
+        );
+        assert!(matches!(r, Err(VleFfiError::InvalidInput { .. })));
+    }
+
+    #[test]
+    fn missing_activity_parameters_are_rejected_at_construction() {
+        // van Laar without `aij` used to construct, then panic in the first
+        // calculation.
+        let r = VleSystem::from_db(
+            vec!["methanol".into(), "water".into()],
+            VaporSpec::IdealGas,
+            LiquidSpec::Activity {
+                model: ActivityModelKind::VanLaar,
+            },
+            MixingRuleKind::Classical,
+            None,
         );
         assert!(matches!(r, Err(VleFfiError::InvalidInput { .. })));
     }

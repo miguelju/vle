@@ -215,6 +215,28 @@ impl System {
     }
 }
 
+/// Reject a state the property methods cannot mean anything for: T (**K**) or
+/// P (**kPa absolute**) not finite and positive.
+fn check_state(t: f64, p: f64) -> PyResult<()> {
+    crate::flash::check_positive("T (K)", t).map_err(flash_err)?;
+    crate::flash::check_positive("P (kPa)", p).map_err(flash_err)
+}
+
+/// Reject a phase composition that is negative, not finite or does not sum
+/// to 1 — the rule the flash methods apply to their feed.
+fn check_phase(name: &str, w: &[f64]) -> PyResult<()> {
+    crate::flash::check_composition(name, w).map_err(flash_err)
+}
+
+/// The K-value methods take trial compositions, which an outer iteration may
+/// pass before normalizing; only entries no phase can have are rejected.
+fn check_trial(name: &str, w: &[f64]) -> PyResult<()> {
+    match w.iter().position(|&a| !a.is_finite() || a < 0.0) {
+        None => Ok(()),
+        Some(i) => Err(PyValueError::new_err(format!("{name}[{i}]={}", w[i]))),
+    }
+}
+
 /// Broadcast helper: `m`-point batches accept per-point arrays of length
 /// `m` or a length-1 array reused for every point (numpy-style broadcast).
 fn bcast(arr: &[f64], i: usize) -> f64 {
@@ -433,6 +455,9 @@ impl System {
     /// per-component data: `psat_coeffs` (reduced Antoine `[a1,a2,a3]`),
     /// `vl` (liquid molar volume, cm³/mol), `cp_coeffs` (N×5 ideal-Cp/R
     /// polynomial rows), `tbs` (normal boiling T, K), `names`.
+    /// `zcs`, `prsv_k1s` and `polar` (`[m, n, g]` rows) are the constants some
+    /// EOS variants read; a selected model that lacks one it needs is a
+    /// `ValueError` here.
     /// `t_ref`/`p_ref` set the ideal-gas enthalpy/entropy reference state
     /// (K, kPa abs).
     #[new]
@@ -441,7 +466,8 @@ impl System {
         mixing_rule=MixingRule::Classical, kij=vec![], aij=vec![], alpha=vec![],
         vl=vec![], delta=vec![], psat_coeffs=vec![], cp_coeffs=vec![], tbs=vec![],
         names=vec![], ge_model=None, t_ref=298.15, p_ref=101.325,
-        mws=vec![], watson_ks=vec![], zras=vec![]))]
+        mws=vec![], watson_ks=vec![], zras=vec![], zcs=vec![], prsv_k1s=vec![],
+        polar=vec![]))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         tcs: Vec<f64>,
@@ -468,6 +494,9 @@ impl System {
         mws: Vec<f64>,
         watson_ks: Vec<f64>,
         zras: Vec<f64>,
+        zcs: Vec<f64>,
+        prsv_k1s: Vec<f64>,
+        polar: Vec<[f64; 3]>,
     ) -> PyResult<Self> {
         let n = tcs.len();
         if pcs.len() != n || omegas.len() != n {
@@ -485,6 +514,9 @@ impl System {
             ("mws", mws.len()),
             ("watson_ks", watson_ks.len()),
             ("zras", zras.len()),
+            ("zcs", zcs.len()),
+            ("prsv_k1s", prsv_k1s.len()),
+            ("polar", polar.len()),
         ] {
             if len != 0 && len != n {
                 return Err(PyValueError::new_err(format!(
@@ -509,6 +541,13 @@ impl System {
                     mw: mws.get(i).copied().unwrap_or(0.0),
                     watson_k: watson_ks.get(i).copied().unwrap_or(0.0),
                     zra: zras.get(i).copied().unwrap_or(0.0),
+                    // Constants only some α functions read (VdWVald1989, PRSV
+                    // and the Mathias–Naumann family).
+                    zc: zcs.get(i).copied().unwrap_or(0.0),
+                    prsv_k1: prsv_k1s.get(i).copied().unwrap_or(0.0),
+                    m_polar: polar.get(i).map_or(0.0, |c| c[0]),
+                    n_polar: polar.get(i).map_or(0.0, |c| c[1]),
+                    g_polar: polar.get(i).map_or(0.0, |c| c[2]),
                     ..Component::default()
                 };
                 if let Some(row) = cp_coeffs.get(i) {
@@ -558,7 +597,7 @@ impl System {
             }
         };
 
-        Ok(Self {
+        let system = Self {
             components,
             vapor,
             liquid,
@@ -571,7 +610,11 @@ impl System {
             ge_model,
             t_ref,
             p_ref,
-        })
+        };
+        // Missing model parameters surface here, not as a panic or a wrong
+        // number in the first calculation.
+        system.spec().validate().map_err(flash_err)?;
+        Ok(system)
     }
 
     /// Number of components in the system.
@@ -600,6 +643,9 @@ impl System {
 
     /// Equilibrium ratios `Kᵢ = yᵢ/xᵢ` at trial `(t [K], p [kPa], x, y)`.
     fn k_values(&self, t: f64, p: f64, x: Vec<f64>, y: Vec<f64>) -> PyResult<Vec<f64>> {
+        check_state(t, p)?;
+        check_trial("x", &x)?;
+        check_trial("y", &y)?;
         k_values(&self.spec(), t, p, &x, &y).map_err(flash_err)
     }
 
@@ -804,6 +850,9 @@ impl System {
     /// Mixture compressibility factor Z of `phase` ("vapor"/"liquid") at
     /// `(t [K], p [kPa])`, composition `x`. Needs a cubic model on that phase.
     fn z_factor(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<f64> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
         z_mix(&self.mixture_spec(eos), t, p, &x, ph).map_err(mix_err)
@@ -811,6 +860,9 @@ impl System {
 
     /// Partial fugacity coefficients ln φ̂ᵢ of `phase` at `(t, p, x)`.
     fn ln_phi(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<Vec<f64>> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
         ln_phi_mix(&self.mixture_spec(eos), t, p, &x, ph).map_err(mix_err)
@@ -819,6 +871,9 @@ impl System {
     /// ∂ln φ̂ᵢ/∂T of `phase` at `(t [K], p [kPa], x)`, in **1/K** (M12.3).
     /// Exact (dual AD). Needs a cubic model on that phase.
     fn d_ln_phi_d_t(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<Vec<f64>> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
         crate::mixture::d_ln_phi_d_t(&self.mixture_spec(eos), t, p, &x, ph).map_err(mix_err)
@@ -827,6 +882,9 @@ impl System {
     /// ∂ln φ̂ᵢ/∂P of `phase` at `(t [K], p [kPa], x)`, in **1/kPa** (M12.3).
     /// Exact (dual AD). Needs a cubic model on that phase.
     fn d_ln_phi_d_p(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<Vec<f64>> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
         crate::mixture::d_ln_phi_d_p(&self.mixture_spec(eos), t, p, &x, ph).map_err(mix_err)
@@ -844,6 +902,9 @@ impl System {
         x: Vec<f64>,
         y: Vec<f64>,
     ) -> PyResult<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        check_state(t, p)?;
+        check_trial("x", &x)?;
+        check_trial("y", &y)?;
         let kv =
             crate::flash::k_values_with_derivs(&self.spec(), t, p, &x, &y).map_err(flash_err)?;
         Ok((kv.k, kv.d_ln_k_d_t, kv.d_ln_k_d_p))
@@ -861,6 +922,9 @@ impl System {
         x: Vec<f64>,
         y: Vec<f64>,
     ) -> PyResult<(Vec<f64>, Vec<f64>)> {
+        check_state(t, p)?;
+        check_trial("x", &x)?;
+        check_trial("y", &y)?;
         let kv =
             crate::flash::k_values_with_t_derivs(&self.spec(), t, p, &x, &y).map_err(flash_err)?;
         Ok((kv.k, kv.d_ln_k_d_t))
@@ -883,6 +947,11 @@ impl System {
         x: Vec<f64>,
         y: Vec<f64>,
     ) -> PyResult<(Vec<f64>, Vec<f64>, f64, f64, f64, f64)> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        self.check_width("y", y.len())?;
+        check_phase("x", &x)?;
+        check_phase("y", &y)?;
         // `vec![0.0; n]` allocates the two output buffers the Rust function
         // fills in place.
         let n = self.components.len();
@@ -911,6 +980,9 @@ impl System {
     /// erroring for lack of a cubic liquid EOS. φ-φ / vapor behavior is
     /// unchanged.
     fn enthalpy_entropy(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<(f64, f64)> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         crate::flash::phase_enthalpy_entropy(
             &self.spec(),
@@ -1048,6 +1120,9 @@ impl System {
     /// Volume-translated molar volume of `phase` at `(t [K], p [kPa], x)` in
     /// **cm³/mol** (M20). Needs a cubic EOS on that phase.
     fn translated_molar_volume(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<f64> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         self.check_width("x", x.len())?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
@@ -1058,6 +1133,9 @@ impl System {
     /// Volume-translated mass density of `phase` at `(t [K], p [kPa], x)` in
     /// **kg/m³** (M20). Needs a cubic EOS on that phase and `mws`.
     fn translated_density(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<f64> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         self.check_width("x", x.len())?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
@@ -1075,6 +1153,9 @@ impl System {
         x: Vec<f64>,
         phase: &str,
     ) -> PyResult<Vec<f64>> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
         crate::energy::partial_molar_enthalpy(
@@ -1099,6 +1180,9 @@ impl System {
     /// `Σyᵢ Cp°ᵢ`, instead of erroring for lack of a cubic model on that
     /// phase. φ-φ behaviour is unchanged.
     fn phase_cp(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<f64> {
+        check_state(t, p)?;
+        self.check_width("x", x.len())?;
+        check_phase("x", &x)?;
         let ph = parse_phase(phase)?;
         crate::flash::phase_cp(&self.spec(), t, p, &x, ph).map_err(flash_err)
     }
@@ -1140,6 +1224,7 @@ impl System {
         Bound<'py, PyArray1<bool>>,
         Bound<'py, PyArray1<bool>>,
     )> {
+        check_phase("z", &z)?;
         self.check_width("z", z.len())?;
         let n = z.len();
         // Zero-copy views of the numpy buffers (must be C-contiguous).
@@ -1279,6 +1364,7 @@ impl System {
         phase: &str,
         parallel: bool,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        check_phase("x", &x)?;
         self.check_width("x", x.len())?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
@@ -1314,6 +1400,7 @@ impl System {
         phase: &str,
         parallel: bool,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        check_phase("x", &x)?;
         self.check_width("x", x.len())?;
         let n = x.len();
         let ph = parse_phase(phase)?;
@@ -1353,6 +1440,7 @@ impl System {
         phase: &str,
         parallel: bool,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+        check_phase("x", &x)?;
         self.check_width("x", x.len())?;
         let ph = parse_phase(phase)?;
         let eos = self.phase_eos(ph)?;
