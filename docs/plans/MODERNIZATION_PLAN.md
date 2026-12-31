@@ -333,11 +333,18 @@ The two remaining folders split along the publish/build-recipe line:
   - [`deploy/`](../../deploy/README.md) — **registries only**: `README.md` (PyPI + crates.io) and `scripts/publish-{crate,pypi}.sh` (the operator escape hatch; CI publishes directly, never through these)
   - [`distribution/`](../../distribution/README.md) — **every non-registry channel**: `README.md` (notebooks, Swift, Kotlin, WebAssembly, the parked C#/.NET route) and `NOTEBOOKS.md` (host-agnostic notebook guide)
 
-Each non-completed milestone (8–11) that ships a user-facing artifact ends with two steps after validation tests pass: (1) create a milestone notebook following CLAUDE.md *Notebook Conventions*, and (2) update the `distribution/NOTEBOOKS.md` catalogue. Tagging a release auto-publishes to PyPI + crates.io; there is no deploy step (the hosted teaching hub was retired in December 2026). Milestone 11 adds a Chapter IV walkthrough notebook.
+Each milestone that ships a user-facing artifact ends with two steps after validation tests pass: (1) create a milestone notebook following CLAUDE.md *Notebook Conventions*, and (2) update the `distribution/NOTEBOOKS.md` catalogue. Tagging a release auto-publishes to PyPI + crates.io; there is no deploy step (the hosted teaching hub was retired in December 2026). Milestone 11 adds a Chapter IV walkthrough notebook.
 
 ---
 
 ## Project Structure
+
+> **As designed in April 2026, not the current tree.** Most multi-file modules
+> below were built as single files (`eos.rs`, `activity.rs`, `mixing.rs`,
+> `mixture.rs`, `saturation.rs`, `energy.rs`, `virial.rs`, `liquid_volume.rs`,
+> `types.rs`), and `steam/`, `ffi/`, `wasm/`, `swift/`, `kotlin/`, `petroleum/`
+> and `refinery/` came later. The current layout is in the root
+> [`README.md`](../../README.md#project-structure).
 
 ```
 vle/
@@ -525,19 +532,19 @@ vle/
 - Python `vle.db` package for database access (connection, queries, models)
 - CLI tool (`python -m vle.cli.main`) for init, seed, validate, export
 - Jupyter notebook (`notebooks/00_component_database.ipynb`) for interactive browsing/editing
-- Static seed data from DIPPR via `thermo` library for Chapter IV validation compounds (15) and common industrial compounds (~50)
+- Static seed data from DIPPR via `thermo` library for the 25 bundled compounds (15 at the time of Milestone 4)
 - Optional `thermo` dependency for on-demand seeding of ~70,000 compounds
 - All values in canonical units: K, kPa (absolute), cm3/mol, kJ/(kmol·K), g/mol
 - See `python/src/vle/db/sql/schema.sql` (bundled with the wheel) for full schema and `docs/en/parameters/parameter_reference.md` for parameter catalog
 
 ### Phase 5: CI/CD + Auto-Deploy *(Milestone 5)*
-- **Three-workflow GitHub Actions architecture**:
-  - `.github/workflows/_build.yml` (reusable) — cibuildwheel matrix over Linux x64 (`ubuntu-latest`), Linux arm64 (`ubuntu-24.04-arm`), macOS arm64 (`macos-15`; `macos-14` until its 2026-11-02 retirement), Windows (`windows-latest`) — all GitHub-hosted since v0.12.0, when the two self-hosted rows moved off lab hardware; CPython 3.11+ abi3 wheels (3.10+ until v0.17.0); manylinux_2_28 baseline; `pytest {project}/tests` against each built wheel
-  - `.github/workflows/ci.yml` — push/PR/dispatch: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, plus the wheel matrix as artifact-only. The per-job fork-PR guards were removed in v0.12.0 along with the self-hosted jobs; the one remaining lab job (`bench-rust`, informational criterion) is guarded by `if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'`, which a fork PR cannot satisfy
-  - `.github/workflows/release.yml` — `v*` tag: PyPI Trusted Publishing (OIDC, no token), crates.io publish (`vle-units` then `vle-thermo`, token loaded from 1Password), GitHub Release with wheels + sdist. (It publishes only — the teaching-hub deploy moved to a separate private operator repository; see *Deployment Strategy*.)
+- **GitHub Actions architecture** (five workflow files; `build-smoke.yml` and `bench.yml` were split out of `ci.yml` later):
+  - `.github/workflows/_build.yml` (reusable) — cibuildwheel matrix over Linux x64 (`ubuntu-latest`), Linux arm64 (`ubuntu-24.04-arm`), macOS arm64 (`macos-15`; `macos-14` until its 2026-11-02 retirement), Windows (`windows-latest`) — all GitHub-hosted since v0.12.0, when the two self-hosted rows moved off lab hardware; CPython 3.11+ abi3 wheels (3.10+ until v0.17.0); manylinux_2_28 baseline; `pytest {package}/tests` against each built wheel
+  - `.github/workflows/ci.yml` — push/PR/dispatch: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`. The wheel matrix runs in `build-smoke.yml` and the informational criterion bench in `bench.yml` (push to `main` or dispatch only). Every job is GitHub-hosted
+  - `.github/workflows/release.yml` — `v*` tag: PyPI Trusted Publishing (OIDC, no token), crates.io publish (`vle-units`, `vle-steam`, then `vle-thermo`, token loaded from 1Password), GitHub Release with wheels + sdist. (It publishes only; see *Deployment Strategy*.)
 - **First PyO3 module**: `engine/src/py_bindings.rs` exposes `version()` and the four enum types (`CubicEos`, `ActivityModel`, `MixingRule`, `SatPressureModel`) as `#[pyclass(eq, eq_int)]`. From this phase forward the **PyO3 Bindings Rule** (CLAUDE.md) is in force: every later milestone that adds Rust functionality also exposes it via PyO3 in the same commit series.
 - **abi3 wheels**: PyO3 `abi3-py311` feature in `engine/Cargo.toml` (`abi3-py310` until v0.17.0); one wheel per (OS, arch) covers CPython 3.11+ including unreleased versions. Boundary-crossing overhead is negligible for VLE's workload (Python calls the engine once per `flash(...)`; the heavy work stays in Rust).
-- **Secrets via 1Password Service Accounts**: a single GitHub secret (`OP_SERVICE_ACCOUNT_TOKEN`, an environment secret of `crates-io` since 2026-10-25) loads the crates.io token at workflow runtime via `1password/load-secrets-action@v2`. The `op://vault/item/field` reference it resolves is a second environment secret (`OP_CRATES_IO_TOKEN_REF`) rather than a committed path — a locator, not a value, but kept out of the public repo since 2026-11-30.
+- **Secrets via 1Password Service Accounts**: a single GitHub secret (`OP_SERVICE_ACCOUNT_TOKEN`, an environment secret of `crates-io` since 2026-10-25) loads the crates.io token at workflow runtime via `1password/load-secrets-action` (SHA-pinned, v4.0.0). The `op://vault/item/field` reference it resolves is a second environment secret (`OP_CRATES_IO_TOKEN_REF`) rather than a committed path — a locator, not a value, but kept out of the public repo since 2026-11-30.
 - **Auto-deploy (historical)**: M5 originally shipped a `deploy-sandbox` job that SSHed to two sandbox hosts via a `/usr/local/bin/vle-deploy` force-command wrapper. This was **removed** when the JupyterHub deployment moved to a separate private operator repository; the release pipeline now publishes only. The hub was then deployed from that repository until it was retired in December 2026 (see *Deployment Strategy*).
 - **Public docs**: `docs/ci.md` (developer overview, ephemerality table, fork-PR guard), `docs/runners/linux-setup.md` (Proxmox LXC + Docker + `myoung34/github-runner` ephemeral), `docs/runners/macos-setup.md` (Mac mini M1 launchd service + toolchain bootstrap — **retired** in v0.12.0).
 
@@ -660,7 +667,7 @@ vle/
 *Progress (Claude Fable 5): almost complete. Shipped — Wilson K-init (`init.rs`), Rachford-Rice via Halley in the Leibovici–Neoschil window (`isothermal.rs`, §F), TPD stability (`stability.rs`, §I), GDEM-accelerated SS isothermal flash (`isothermal.rs`, §J), the φ-φ / γ-φ K-value dispatch (`system.rs`), bubble/dew (T and P) (`bubble.rs`, `dew.rs`, shared `incipient.rs`, §K), adiabatic flash (`adiabatic.rs`, §M, warm-started), the mixture critical point (`critical.rs`, §G — Heidemann via dual-number Helmholtz derivatives + a 2-D Newton), and kij/Aij regression (`kij_regression.rs` with `brent_minimize`, `aij_regression.rs` with Levenberg-Marquardt). All exposed through PyO3 with Rust + Python tests; the criterion suite gained RR + flash benches; Chapter IV §4.6 (isothermal flash) is reproduced against the published table and §4.7 (kij) is validated on the sub-critical subset (`engine/tests/chapter_iv_validation.rs`). Phase-envelope continuation (24, §K) shipped too (`envelope.rs` — a unified incipient-phase (n+2)-variable Newton with min-Gibbs root selection that walks through the critical point). **Milestone 9 is complete: every Phase 15 algorithm is implemented, bound, and tested, the Chapter IV cases are validated against the published tables, and notebooks 04–09 (built by `scripts/build_notebook_m9_*.py`, executing top-to-bottom) reproduce the thesis results.*** *Four documented exceptions, restated here because an earlier revision of this line read as if there were none. (1) §J's **Newton finish is not implemented**. `flash_isothermal` is Wilson-init → Rachford-Rice → GDEM-accelerated successive substitution, with no terminal Newton polish on ln K — as the `ROADMAP.md` M9 checkbox has always noted and as `flash/isothermal.rs`'s module docs state. The 2026-07 external performance audit re-identified the gap independently (Part 1 §6); it was tracked in `OPTIMIZATION_PLAN_PART1.md` §5 as deliberately deferred, with the reasoning, and **built on 2026-11-14** (v0.20.0; §18 there). (2) §K's **bubble/dew Newton on {ln K, ln T or ln P} was not implemented either** — Milestone 9 shipped bisection on T over a multiplicative-P pressure solver, which the bullet list below described as the Newton scheme until 2026-10-25. Milestone 9.1 (v0.17.0) added a Newton-on-1/T temperature solve in front of the bisection; and v0.19.0 the simultaneous (n+1)-variable Newton for **temperature** (`incipient::full_newton_step`, `OPTIMIZATION_PLAN_PART1.md` §14); Newton on ln P for the pressure solves was added on 2026-11-14 (v0.20.0; §17 there). (3) §I's **stability analysis is not run before the flash**. Since v0.19.0 it runs after a `NoConvergence` and, behind a pure-component TPD screen, on every cubic single-phase exit (`OPTIMIZATION_PLAN_PART1.md` §12–§13); two-phase solves still skip it. Since 2026-11-14 (v0.20.0) the full test also runs on a single-phase exit whose smallest pure-trial tm is below 0.3 (§20 there). Also since 2026-11-14: a converged K ≡ 1 is reported as single phase, and the single-phase liquid/vapor label is density-based (§21 there). (4) The **Aij regression Jacobian is a finite difference**, not the analytic Jacobian the bullets below claimed. (3) and (4) were found by the 2026-10-25 solver benchmark sweep (`OPTIMIZATION_PLAN_PART1.md` §9).*
 
 - Wilson K-value correlation initial estimates (29) (§I) — supersedes Raoult-only initialization; Raoult retained for the γ-φ path
-- Tangent-plane-distance stability analysis (7) (§I) — implemented as a standalone test (`stability_analysis`, `System.stability`); **not** run before the flash, which decides the phase count from Rachford–Rice under its current K; since v0.19.0 it runs as the non-convergence fallback and, behind a pure-component TPD screen, before every cubic single-phase exit (§I *Status*)
+- Tangent-plane-distance stability analysis (7) (§I) — implemented as a standalone test (`stability_analysis`, `System.stability`); **not** run before the flash, which decides the phase count from Rachford–Rice under its current K; since v0.19.0 it runs as the non-convergence fallback and, behind a pure-component TPD screen, before cubic single-phase exits (§I *Status*); the check also runs near Wilson's bubble/dew window since `OPTIMIZATION_PLAN_PART1.md` §23
 - Isothermal flash (19),(26): GDEM-accelerated successive substitution (25) (§J) — the designed Newton finish with the analytic Jacobian was added on 2026-11-14 (v0.20.0), as Newton on the vapor mole numbers (`OPTIMIZATION_PLAN_PART1.md` §18); Rachford-Rice inner solve via Halley inside the Leibovici–Neoschil window (23) with a Brent bracket-halving safeguard (§F) — guaranteed convergence + negative flash
 - Bubble point (T and P), Dew point (T and P) (§K): **as built** — temperature by Newton on 1/T with the exact ∂ln Kᵢ/∂T and one successive-substitution step on the incipient composition per Newton step (Milestone 9.1, v0.17.0), falling back to bisection over the saturation-pressure solver; pressure by the multiplicative update `P ← P·S` around an SS inner loop. The designed fully simultaneous (n+1)-variable Newton on {ln K, ln T or ln P} ships for **temperature** (v0.19.0, 2026-11-01) and for **pressure** (v0.20.0, 2026-11-14; see §K *Status*), each in front of the solver described here, which remains the fallback. The legacy parabolic/Asselineau two-stage scheme (4),(14),(17),(20) is not implemented as an oracle either; the bisection path serves as the in-tree reference
 - Phase-envelope continuation (24) (§K): predictor-corrector traversal through the critical point — replaces the thesis's differential dP/dT stepping
@@ -687,7 +694,7 @@ vle/
 - Result dataclasses (`FlashResult`, `BubbleResult`, `DewResult`) + batch result arrays
 - Component database (JSON) with built-in common substances
 - Plotting helpers (Pxy, Txy diagrams via matplotlib) — driven by the batch API
-- Convenience API: `system.bubble_point_T()`, `system.flash_isothermal()`, etc.
+- Convenience API: `System.bubble_temperature()`, `System.flash_pt()`, etc.
 - Boundary benchmark rerun (Phase 11 baseline vs batch API) + external comparison benches vs `thermo` / CoolProp
 
 ### Phase 18: Chapter IV Walkthrough *(Milestone 11)*
@@ -1296,7 +1303,7 @@ inversion), `engine/src/py_refinery.rs`, `engine/src/py_system.rs`,
 
 ## Parameter Reference Document (created at `docs/en/parameters/parameter_reference.md`)
 
-Will document all required parameters organized by category:
+Documents all required parameters organized by category:
 
 | Category | Parameters | Sources |
 |----------|-----------|---------|
@@ -1332,9 +1339,9 @@ All numerical results must match within stated tolerances (<1-5% depending on ca
 
 ## Notes
 
-- **Documentation translation**: The existing docs are in Spanish. They will be translated **to English** and placed in `docs/en/`. The Spanish originals are in `docs/es/research-paper/`.
+- **Documentation translation**: The existing docs are in Spanish. They were translated **to English** in Milestone 1 and live in `docs/en/`. The Spanish originals are in `docs/es/research-paper/`.
 - **Independence**: The Rust engine is a standalone crate that can be used without Python. The Python package depends on the engine but adds high-level API, plotting, and component database. The notebooks depend on the Python package.
 - **Incremental approach**: Each phase produces testable output. We can validate correctness at each stage before building on it.
 - **Merge strategy (Pascal + VB6)**: See `PASCAL_VB6_COMPARISON.md` for the full analysis. Core algorithms (cubic solver, flash calculations, activity models, K-value iteration, Rachford-Rice) are identical in both programs and produce a single implementation. Unique features from each program are added as separate functions/modules in the common library. The Pascal program contributes: Schmidt-Wenzel EOS, Patel-Teja EOS (2 variants), Chao-Seader correlation, Antoine vapor pressure, Aij regression with analytical Jacobians, and analytical dA/dT expressions. The VB6 program contributes the remaining 11 EOS variants, 7 advanced mixing rules, virial equation, and the Heidemann critical point algorithm.
-- **Pascal attribution (Ref (4))**: All Rust code derived from `legacy/pascal/` must include a source-level comment citing Reference (4): Da Silva & Báez (1989). This includes: 3-parameter EOS (Schmidt-Wenzel, Patel-Teja), Chao-Seader correlation, Antoine vapor pressure, analytical dα/dT expressions, parabolic interpolation for bubble/dew, Aij regression with analytical Jacobians, and all algorithms originating from TERMOI–TERMOVI. Comment format: `// Ref (4): Da Silva & Báez (1989), origpasprogram/TERMOxx.PAS`
+- **Pascal attribution (Ref (4))**: All Rust code derived from `legacy/pascal/` must include a source-level comment citing Reference (4): Da Silva & Báez (1989). This includes: 3-parameter EOS (Schmidt-Wenzel, Patel-Teja), Chao-Seader correlation, Antoine vapor pressure, analytical dα/dT expressions, parabolic interpolation for bubble/dew, Aij regression with analytical Jacobians, and all algorithms originating from TERMOI–TERMOVI. Comment format: `// Ref (4): Da Silva & Báez (1989), legacy/pascal/TERMOxx.PAS`
 - **Algorithm reference citations**: When implementing an algorithm from a specific paper listed in the Academic References section, cite the reference number in a Rust doc comment at the function or module level. See the Reference-to-Code Mapping table for the full mapping.

@@ -1680,6 +1680,122 @@ Python `test_stability_stops_a_trial_that_is_returning_to_the_feed`.
 
 ---
 
+## 23. Addendum (2026-12-31, unreleased): azeotropic splits returned as one phase
+
+Found by comparing v0.20.1 with an independent flash on ethane/CO₂ 50/50: 76
+of about 85 two-phase points came back as "single phase", with no error.
+`System.stability` said "unstable" at the same points, so the engine
+disagreed with itself.
+
+### 23.1 Two defects
+
+1. **The check did not run.** Rachford–Rice has no root when every Wilson Kᵢ
+   is on the same side of 1, so the flash exits before it evaluates a
+   fugacity. That exit is guarded by the pure-component screen (§13, §20). A
+   pure-trial tm contains −ln zᵢ, which is 0.69 at 50 %, and an azeotropic
+   mixture is not non-ideal enough to bring it under 0.3. The real boundary
+   lies outside Wilson's window, and nothing looked there.
+2. **The retry could not reach a liquid–liquid split.** It kept `y` on the
+   vapor cubic root. Where both phases are liquids and both roots exist, the
+   iteration cannot converge to the split the stability test has just proved.
+   Cold CO₂/n-butane and n-hexane/ethanol stayed single-phase for this reason.
+
+### 23.2 What was built
+
+- `isothermal::wilson_window_distance` and `WILSON_MARGIN = 1.0`: the full
+  stability test also runs when P is within a factor of e of Wilson's own
+  bubble/dew window. The pure screen is unchanged and covers what is further
+  away (strong immiscibility).
+- `retry_from_trial` puts **each phase on its lower-Gibbs root**, as the
+  stability test does, and runs once instead of in two K orientations. It then
+  names `y` the phase with the larger molar volume. Systems whose vapor and
+  liquid use different models keep the old retry.
+- `flash_adiabatic` evaluates the enthalpy of `y` on its lower-Gibbs root. On
+  the vapor root, a liquid–liquid split carried a heat of vaporization that is
+  not there.
+
+### 23.3 Results: `flash_stability_sweep`
+
+"Missed" = the flash says one phase and a trial phase has tm < 0; "confirmed" =
+a split was then found there.
+
+| set | points | missed / confirmed before | after |
+|---|---|---|---|
+| hydrocarbons | 21 600 | 0 / 0 | 0 / 0 |
+| water/hydrocarbon | 14 400 | 0 / 0 | 0 / 0 |
+| held-out water | 28 800 | 6 / 1 | 0 / 0 |
+| azeotropic (5 binaries) | 60 000 | 501 / 468 | **0 / 0** |
+| held-out azeotropic (6 binaries) | 72 000 | 309 / 237 | **0 / 0** |
+
+Two-phase counts on the first three sets are unchanged. One held-out
+azeotropic point (CO₂/propane) is still `NoConvergence`.
+
+Answers were also compared with the global Gibbs minimum of a binary found by
+brute force (convex hull over composition). CO₂/n-butane 190–218 K: 2 444 of
+12 000 points were not the global minimum with the old retry, 13 are now.
+
+Warm-started and cold batches agree better too (3 000 points each, points
+that differ in phase count or β): n-hexane/ethanol 239 → 1, water/n-hexane
+1 441 → 429, CO₂/n-butane 676 → 4 on an ascending sweep. On a descending
+sweep CO₂/n-butane goes 42 → 572: the same two liquids with the names `x` and
+`y` exchanged, none with a different Gibbs energy.
+
+### 23.4 Margin and retry: what was measured
+
+Confirmed misses on the two azeotropic sets, by margin (old retry):
+
+| margin | 0.1 | 0.2 | 0.3 | 0.5 | 0.7 | 1.0 | 1.5 | always |
+|---|---|---|---|---|---|---|---|---|
+| confirmed misses | 674 | 453 | 142 | 0 | 0 | 0 | 0 | 0 |
+
+1.0 is headroom over 0.5. Running the test on **every** exit found nothing
+more and cost more (methane/ethane map 35.9 ms against 30.8 ms), so it was
+rejected.
+
+Rejected retry variants: the old one alone (misses the liquid–liquid splits);
+the old one first, then the lower-Gibbs one (nothing missed, but 114 instead
+of 13 points are not the global minimum); the lower-Gibbs one in both
+orientations (identical to one).
+
+### 23.5 Cost — Apple M4 Pro, same session, against v0.20.1
+
+| | v0.20.1 | now |
+|---|---|---|
+| phase map, methane/ethane | 23.6 ms | 29.3 ms (+24 %) |
+| phase map, CO₂/n-butane | 21.7 ms | 25.7 ms (+18 %) |
+| phase map, methane/n-butane | 61.5 ms | 61.0 ms |
+| phase map, methane/n-pentane | 69.2 ms | 65.9 ms |
+| phase map, five components | 109.2 ms | 102.8 ms |
+| `isothermal_liquid_n2` | 2.89 µs | 5.18 µs (**+79 %**) |
+| `isothermal_liquid_n4 … n8` | | +1.0…+2.2 % |
+| `isothermal_vapor_n2 … n8` | | +2.3…+6.2 % |
+| `isothermal_n*`, `isothermal_warm_n*` | | −0.5…+1.8 % |
+| `adiabatic_pr_binary` | 12.91 µs | 16.29 µs (**+26 %**) |
+| `free_water_pr_ternary` | 2.22 µs | 2.27 µs |
+
+The two large rows are flashes that are now inside the margin and pay for the
+stability trials. With the trigger off they measure 2.91 and 13.4 µs; a
+margin of 0.5 leaves the adiabatic one at 16.3 µs. The five phase maps are
+bit-identical to v0.20.1.
+
+### 23.6 Still open
+
+- A converged two-phase answer is not itself checked. In a three-phase region
+  the flash returns one of the possible two-phase splits, and warm and cold
+  runs can return different ones (the 429 water/n-hexane points above).
+- Below about 200 K a few splits of CO₂ and H₂S mixtures with methane are not
+  the lowest-Gibbs split (at most 23 of 1 600 points per mixture).
+- Both margins are empirical.
+
+Tests: `isothermal::tests::{an_azeotropic_split_behind_a_wilson_single_phase_exit_is_found,
+a_split_into_two_liquids_is_reached_by_the_retry, a_mixed_eos_system_keeps_the_fixed_root_retry,
+a_near_pure_incipient_phase_is_resolved}`,
+`adiabatic::tests::a_liquid_liquid_split_is_not_given_a_vapor_enthalpy`, Python
+`test_flash_finds_splits_wilson_calls_single_phase`. Removing the trigger, the
+lower-Gibbs retry or the enthalpy root each fails at least one of them.
+
+---
+
 ## References
 
 - [`optimizations_audit.md`](optimizations_audit.md) — the external audit this responds to

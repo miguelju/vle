@@ -29,7 +29,7 @@ kJ/kmol, barg, psig, mmHg, etc.).
 
 ```toml
 [dependencies]
-vle-units = "0.19"
+vle-units = "0.20"
 ```
 
 ## Example

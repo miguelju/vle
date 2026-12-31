@@ -1,13 +1,15 @@
 //! Flash-vs-stability grid sweep — the evidence harness behind
 //! `OPTIMIZATION_PLAN_PART1.md` §10 and `OPTIMIZATION_NEXT_STEPS.md` Step 0.
 //!
-//! Three groups of mixtures: hydrocarbons, the water/hydrocarbon set of §12–§13,
-//! and a held-out water/hydrocarbon set that played no part in choosing the
-//! single-phase check's margin (§20).
+//! Five groups of mixtures: hydrocarbons, the water/hydrocarbon set of §12–§13,
+//! a held-out water/hydrocarbon set that played no part in choosing the
+//! single-phase check's margin (§20), and a tuning and a held-out set of
+//! azeotropic binaries (§23).
 //!
 //! For each mixture, run the cold isothermal flash and the TPD stability
-//! analysis at every point of a 60 × 60 T–P grid (150–600 K linear,
-//! 10–80 000 kPa log-spaced) and tabulate where they agree, where they
+//! analysis at every point of a T–P grid (60 × 60 over 150–600 K and
+//! 10–80 000 kPa, log-spaced, for the first three groups; 60 × 200 linear
+//! around the two-phase region for the azeotropic ones) and tabulate where they agree, where they
 //! disagree, and where the flash fails.
 //!
 //! Run with:
@@ -38,6 +40,42 @@ struct Case {
     comps: Vec<Component>,
     z: Vec<f64>,
     kij: Vec<Vec<f64>>,
+    grid: Grid,
+}
+
+/// The T–P points one mixture is swept over.
+#[derive(Clone, Copy)]
+enum Grid {
+    /// 60 × 60 over 150–600 K (linear) and 10–80 000 kPa (log-spaced).
+    Wide,
+    /// 60 × 200, linear in both, over (T_lo, T_hi) in **K** and (P_lo, P_hi)
+    /// in **kPa**. A close-boiling or azeotropic mixture is two-phase only in
+    /// a band a few percent of P wide, which the wide grid steps over.
+    Fine(f64, f64, f64, f64),
+}
+
+impl Grid {
+    fn points(self) -> Vec<(f64, f64)> {
+        let frac = |i: usize, n: usize| i as f64 / (n - 1) as f64;
+        match self {
+            Grid::Wide => (0..GRID)
+                .flat_map(|i| {
+                    (0..GRID).map(move |j| {
+                        (
+                            150.0 + 450.0 * i as f64 / (GRID - 1) as f64,
+                            10.0 * (8000.0_f64).powf(j as f64 / (GRID - 1) as f64),
+                        )
+                    })
+                })
+                .collect(),
+            Grid::Fine(t0, t1, p0, p1) => (0..60)
+                .flat_map(|i| {
+                    (0..200)
+                        .map(move |j| (t0 + (t1 - t0) * frac(i, 60), p0 + (p1 - p0) * frac(j, 200)))
+                })
+                .collect(),
+        }
+    }
 }
 
 fn comps(names: &[&str]) -> Vec<Component> {
@@ -59,6 +97,7 @@ fn hydrocarbon_cases() -> Vec<Case> {
             comps: c,
             z: equimolar(n),
             kij: vec![],
+            grid: Grid::Wide,
         }
     };
     vec![
@@ -114,6 +153,7 @@ fn water_cases() -> Vec<Case> {
             comps: c,
             z,
             kij,
+            grid: Grid::Wide,
         }
     };
     vec![
@@ -176,10 +216,8 @@ fn sweep(case: &Case) -> Tally {
         ge_model: None,
     };
     let mut t = Tally::default();
-    for i in 0..GRID {
-        let temp = 150.0 + 450.0 * i as f64 / (GRID - 1) as f64;
-        for j in 0..GRID {
-            let p = 10.0 * (8000.0_f64).powf(j as f64 / (GRID - 1) as f64);
+    {
+        for (temp, p) in case.grid.points() {
             let flash = flash_isothermal(&spec, temp, p, &case.z, TOL, MAX_ITER);
             let stab = stability_analysis(&spec, temp, p, &case.z, MAX_ITER);
             if stab.is_err() {
@@ -249,6 +287,7 @@ fn held_out_cases() -> Vec<Case> {
             comps: c,
             z,
             kij,
+            grid: Grid::Wide,
         }
     };
     vec![
@@ -303,12 +342,136 @@ fn held_out_cases() -> Vec<Case> {
     ]
 }
 
+/// A binary with one kij, swept over a fine local grid.
+fn binary(label: &'static str, a: &str, b: &str, za: f64, k: f64, grid: Grid) -> Case {
+    Case {
+        label,
+        comps: comps(&[a, b]),
+        z: vec![za, 1.0 - za],
+        kij: vec![vec![0.0, k], vec![k, 0.0]],
+        grid,
+    }
+}
+
+/// Azeotropic and close-boiling binaries near equimolar feeds. The real bubble
+/// pressure is above the one Wilson's K predicts (or the dew pressure below),
+/// so between the two every Wilson Kᵢ is on the same side of 1 and the flash
+/// exits before it has evaluated a fugacity (§23).
+fn azeotrope_cases() -> Vec<Case> {
+    let (co2, h2s) = ("carbon dioxide", "hydrogen sulfide");
+    vec![
+        binary(
+            "C2/CO2 50/50",
+            "ethane",
+            co2,
+            0.5,
+            0.15,
+            Grid::Fine(220.0, 295.0, 500.0, 6600.0),
+        ),
+        binary(
+            "C2/CO2 65/35",
+            "ethane",
+            co2,
+            0.65,
+            0.15,
+            Grid::Fine(220.0, 295.0, 500.0, 6600.0),
+        ),
+        binary(
+            "C2/H2S 50/50",
+            "ethane",
+            h2s,
+            0.5,
+            0.07,
+            Grid::Fine(220.0, 340.0, 200.0, 8100.0),
+        ),
+        binary(
+            "C3/H2S 50/50",
+            "propane",
+            h2s,
+            0.5,
+            0.07,
+            Grid::Fine(220.0, 370.0, 100.0, 8100.0),
+        ),
+        binary(
+            "CO2/nC4 60/40",
+            co2,
+            "n-butane",
+            0.6,
+            0.15,
+            Grid::Fine(218.0, 420.0, 100.0, 10_000.0),
+        ),
+    ]
+}
+
+/// The same kind of mixture, not used to choose the trigger.
+fn held_out_azeotrope_cases() -> Vec<Case> {
+    let (co2, h2s) = ("carbon dioxide", "hydrogen sulfide");
+    vec![
+        binary(
+            "C3/H2S 35/65",
+            "propane",
+            h2s,
+            0.35,
+            0.09,
+            Grid::Fine(220.0, 370.0, 100.0, 8100.0),
+        ),
+        binary(
+            "C2/CO2 40/60",
+            "ethane",
+            co2,
+            0.4,
+            0.13,
+            Grid::Fine(220.0, 295.0, 500.0, 6600.0),
+        ),
+        binary(
+            "CO2/C3 50/50",
+            co2,
+            "propane",
+            0.5,
+            0.13,
+            Grid::Fine(220.0, 340.0, 200.0, 7500.0),
+        ),
+        binary(
+            "benzene/cC6 50/50",
+            "benzene",
+            "cyclohexane",
+            0.5,
+            0.02,
+            Grid::Fine(330.0, 550.0, 50.0, 5000.0),
+        ),
+        binary(
+            "acetone/CHCl3 40/60 k<0",
+            "acetone",
+            "chloroform",
+            0.4,
+            -0.06,
+            Grid::Fine(300.0, 520.0, 20.0, 5500.0),
+        ),
+        binary(
+            "nC6/ethanol 60/40",
+            "n-hexane",
+            "ethanol",
+            0.6,
+            0.05,
+            Grid::Fine(300.0, 500.0, 20.0, 5000.0),
+        ),
+    ]
+}
+
 fn main() {
     let verbose = std::env::args().any(|a| a == "--points");
     for (group, cases) in [
         ("hydrocarbons (PR, kij = 0)", hydrocarbon_cases()),
         ("water/hydrocarbon (PR, kij_w)", water_cases()),
         ("held-out water/hydrocarbon (PR, kij_w)", held_out_cases()),
+        (
+            "near-azeotropic binaries (PR, fine grid)",
+            azeotrope_cases(),
+        ),
+        (
+            "held-out near-azeotropic binaries (PR, fine grid)",
+            held_out_azeotrope_cases(),
+        ),
     ] {
         println!("\n== {group} ==");
         println!(

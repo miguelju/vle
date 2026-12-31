@@ -492,3 +492,46 @@ def test_single_phase_label_changes_once_along_an_isotherm():
         labels.append(r.beta)
     assert labels[0] == 1.0 and labels[-1] == 0.0
     assert sum(1 for a, b in zip(labels, labels[1:]) if a != b) == 1
+
+
+# --------------------------------------------------------------------------
+# Azeotropes and liquid–liquid splits (OPTIMIZATION_PLAN_PART1 §23)
+# --------------------------------------------------------------------------
+
+
+def _gibbs(system, t, p, w):
+    """G/RT of one phase (up to pure-component terms) on its stable root.
+
+    ``t`` in **K**, ``p`` in **kPa**.
+    """
+    return min(
+        sum(wi * (math.log(wi) + lp) for wi, lp in zip(w, system.ln_phi(t, p, w, ph)))
+        for ph in ("liquid", "vapor")
+    )
+
+
+@pytest.mark.parametrize(
+    ("names", "z", "kij", "t", "p"),
+    [
+        # Azeotropic: every Wilson K < 1, yet the feed is two-phase.
+        (["ethane", "carbon dioxide"], [0.5, 0.5], 0.15, 247.0, 1975.8),
+        (["ethane", "hydrogen sulfide"], [0.5, 0.5], 0.07, 304.0, 4114.4),
+        (["propane", "hydrogen sulfide"], [0.5, 0.5], 0.07, 265.0, 748.2),
+        # Two liquids: the vapor root is the wrong one for both phases.
+        (["carbon dioxide", "n-butane"], [0.6, 0.4], 0.15, 200.0, 1013.25),
+    ],
+)
+def test_flash_finds_splits_wilson_calls_single_phase(names, z, kij, t, p):
+    """The flash agrees with ``stability()`` and lowers the Gibbs energy."""
+    import vle
+
+    s = vle.System(names, eos="PR", kij=[[0.0, kij], [kij, 0.0]])
+    stable, _, _ = s.stability(z, t, p)
+    assert not stable
+    r = s.flash_pt(t, p, z)
+    assert r.two_phase and 0.0 < r.beta < 1.0
+    split = r.beta * _gibbs(s, t, p, r.y) + (1 - r.beta) * _gibbs(s, t, p, r.x)
+    assert split < _gibbs(s, t, p, z) - 1e-5
+    # The batch path runs the same solver.
+    b = s.flash_pt_batch([t], [p], z)
+    assert b.beta[0] == pytest.approx(r.beta, abs=1e-8)

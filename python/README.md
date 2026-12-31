@@ -40,13 +40,14 @@ import vle
 bubble/dew *T* and *P*, adiabatic *PH*, phase-envelope continuation through the
 critical point), 22 cubic equations of state, 6 activity models (NRTL, Wilson,
 van Laar, Margules, Scatchard-Hildebrand, Ideal), 11 mixing rules, tangent-plane
-stability analysis, the mixture critical point, and kij/Aij parameter regression
+stability analysis, and the mixture critical point
 all run through the Rust engine — with exact analytic and dual-number
 derivatives throughout — exposed via a unit-aware Python facade (`vle.System`)
 and a vectorized numpy **batch API** that releases the GIL (a 200 000-point
-isothermal flash sweep runs in ~60 ms). The bundled component database (25
+isothermal flash sweep runs in ~60 ms). kij/Aij parameter regression is available
+as the lower-level `vle._engine.fit_kij_py` / `fit_aij_py`. The bundled component database (25
 compounds with ideal-gas Cp°/R coefficients), IAPWS-IF97 steam tables, CLI and
-units layer round it out. 549 Python tests and 552 Rust tests back it, and the
+units layer round it out. 553 Python tests and 556 Rust tests back it, and the
 numbers are checked against the published Chapter IV tables of the thesis this
 engine derives from — 21 executable notebooks reproduce them.
 
@@ -54,6 +55,8 @@ engine derives from — 21 executable notebooks reproduce them.
 Python surface has been stable across the last several releases, and the
 underlying Rust crate still reserves the right to change shape before 1.0. The
 numerical core is settled.
+**On `main`, not released yet.** `flash_pt` no longer returns "single phase" for azeotropic mixtures that are two-phase (ethane/CO₂ 50/50 failed at most of its two-phase points; 705 wrong answers on a 132 000-point sweep of eleven binaries, now 0), and it finds cold liquid–liquid splits such as CO₂/n-butane. In a liquid–liquid result `y` is the phase with the larger molar volume and `beta` its mole fraction. Cost: a two-component liquid flash near the bubble point takes 5.2 µs instead of 2.9 µs, the benchmarked adiabatic flash 16.3 µs instead of 12.9 µs. Through `0.20.1`, check a surprising single-phase answer with `System.stability`.
+
 `0.20.1` is a **performance fix** for `0.20.0`: `flash_pt` over a whole P–T phase map was 1.2–2.2× slower than on `0.19.0` when one component made up more than about 74 % of the feed (a 96 × 64 map of a 75 %-methane five-component mixture: 99 ms → 220 ms). The stability test behind single-phase answers now stops a trial phase that is converging back onto the feed; that map is back at 99 ms, `System.stability` on a stable feed is about 3.5× faster, and answers are unchanged except that some near-critical points that raised "did not converge" now return their single-phase answer. `critical_point` keeps the cost of the root checks added in `0.20.0` (about 34 µs on a binary, 6 µs before).
 
 `0.20.0` is the **solver-completion release**. Faster, same answers: `System.bubble_pressure` / `dew_pressure` (Newton on ln P — 53–372 µs → 5–8 µs and 11–24 µs → 4–6 µs on the benchmarked alkane mixtures), kij regression on four points (2.4 ms → 192 µs), and `System.stage_thermo` (25–43 % up to 40 components). Correctness: `flash_pt` now finds liquid–liquid splits whose second phase is a mixture (wrong single-phase answers on two water/hydrocarbon sweeps 32 → 0 and 87 → 1), at a measured cost — the benchmarked adiabatic flash is 55 % slower; it never returns two identical phases; and a cold γ-φ flash checks the activity model before answering "single phase". `System.critical_point` no longer returns a non-physical root (85 % methane / n-pentane used to give 10.9 K and −142 543 kPa): it now raises `RuntimeError` when a mixture has no physical critical point on the model, and costs 2–6× more per call. **Behaviour change:** with an EOS for both phases, the `beta` of a single-phase `FlashResult` (0 = liquid, 1 = vapor) now follows the feed's density; near the critical locus the old label was noise, and above the critical point the new one is a convention. **Input validation (behaviour change):** the flash and saturation methods now raise `ValueError` for a composition that does not sum to 1 within 1e-6 or has a negative entry, and for a temperature or pressure that is not positive after unit conversion — a feed summing to 1.2 used to come back as a two-phase result, and T = −5 K as a single-phase one. Normalize compositions before calling. `System.critical_point` with `eos="vdw"` returns a result instead of raising a `PanicException`. `vle.steam`: water just above 623.15 K near 100 MPa no longer returns NaN. No signature changed.
@@ -63,7 +66,7 @@ numerical core is settled.
 `0.18.0` adds warm starts to `System.bubble_temperature` / `dew_temperature` (`t_guess=`, `k_guess=`) and `bubble_pressure` / `dew_pressure` (`p_guess=`, `k_guess=`): pass a nearby answer — the previous stage of a column, the neighboring point of a sweep — and get the same result as without it, sooner when the guess is very close (6.7× from an exact neighbor on 10 components, ≈ 25 % from a typical guess). Unit strings work for the guess; an unusable guess quietly falls back to the cold solve.
 
 `0.17.0` is the **saturation-temperature release**, and it **requires Python 3.11+** (3.10 reached end of life on 2026-10-01; wheels are now tagged `cp311-abi3`, and the `tomli` dependency is gone). `System.bubble_temperature` / `System.dew_temperature` (and their `_batch` forms) return the same answers 100–1900× faster at the engine level: the engine now solves for the temperature by Newton on 1/T with the exact `∂ln K/∂T`, keeping the old bisection solver only as an automatic fallback. Nothing changed shape. **Fix:** `System.flash_ph` could return a wrong temperature without raising (385.67 K for a 432.11 K state on a 10-component mixture); it now recovers the right one, and raises instead of returning when the enthalpy cannot be matched. `0.17.1` fixes `System.bubble_pressure` returning a meaningless pressure for some mixtures with a light component (methane/n-pentane at 350 K gave 27 479 kPa; the bubble point is 12 386 kPa) and `System.phase_envelope`, which failed from its default `p_start` for pairs like n-butane/n-heptane and never traced the dew branch; it now returns the closed envelope.
-`0.16.0` is the **γ-φ heat-capacity release** (Milestone 12.6): `System.phase_cp` now works for **every** model pair — a γ-φ (activity-model) liquid returns the exact temperature derivative of `System.enthalpy_entropy`'s H (ideal-gas Cp° minus the derivative of the Clausius–Clapeyron condensation enthalpy plus the excess Cpᴱ of the activity model's own Hᴱ convention) and an ideal-gas vapor returns Σy·Cp°, where before it raised "needs a cubic model on that phase". Under the hood every saturation correlation became dual-number generic, so `dPsat/dT` is analytic for all of them. Nothing else changed shape.
+`0.16.0` is the **γ-φ heat-capacity release** (Milestone 12.6): `System.phase_cp` now works for cubic, activity-model and ideal-solution liquids and for cubic and ideal-gas vapors (a virial vapor and the Chao–Seader-family liquids raise `ValueError`) — a γ-φ (activity-model) liquid returns the exact temperature derivative of `System.enthalpy_entropy`'s H (ideal-gas Cp° minus the derivative of the Clausius–Clapeyron condensation enthalpy plus the excess Cpᴱ of the activity model's own Hᴱ convention) and an ideal-gas vapor returns Σy·Cp°, where before it raised "needs a cubic model on that phase". Under the hood every saturation correlation became dual-number generic, so `dPsat/dT` is analytic for all of them. Nothing else changed shape.
 `0.15.0` is the **petroleum and refinery release** (Milestones 19 + 20): `vle.petroleum` turns a crude assay into pseudocomponents; `vle.refinery` and seven new `System` methods add the free-water decant flash, Grayson–Streed / Braun K10 K-values (`liquid_model="grayson_streed"` / `"bk10"`), Lee–Kesler enthalpy and Peneloux volume translation. `Component` gains `solubility_param`, `watson_k`, `zra`. Nothing existing changed shape.
 `0.14.0` was an **engine performance release** — the Python API is unchanged.
 The mixture core now scales **linearly** with component count instead of
@@ -129,7 +132,7 @@ sys = vle.System(["n-heptane", "n-butane"], eos="rks")
 # Isothermal (PT) flash at 300 K, 100 kPa, equimolar feed
 res = sys.flash_pt(Q_(300, "K"), Q_(100, "kPa"), z=[0.5, 0.5])
 print(res.beta)   # vapor fraction ≈ 0.197
-print(res.x)      # liquid composition (numpy array)
+print(res.x)      # liquid composition (list of mole fractions)
 print(res.y)      # vapor composition
 
 # Bubble-point pressure of an equimolar liquid at 300 K
@@ -140,7 +143,12 @@ print(bub.value)  # ≈ 127.8 kPa
 `System` also exposes `dew_pressure`, `bubble_temperature`, `dew_temperature`
 (all four saturation methods accept a warm-start guess: `t_guess=` / `p_guess=`
 and `k_guess=`), `flash_ph` (adiabatic), `critical_point`, `phase_envelope`, `stability`,
-`k_values`, `ln_phi`, `z_factor`, and `enthalpy_entropy`.
+`k_values`, `ln_phi`, `z_factor`, `enthalpy_entropy`, `phase_cp`,
+`partial_molar_enthalpy`, the exact derivatives (`d_ln_phi_d_t`, `d_ln_phi_d_p`,
+`k_values_with_derivs`, `k_values_with_t_derivs`), and `stage_thermo`.
+`System.from_arrays` builds a system from critical constants instead of names.
+`vle.components` searches the bundled compounds (no `vle-db init` needed), and
+`vle.plots` draws Pxy, Txy and phase-envelope diagrams (`[plot]` extra).
 
 ### Crude oil, where there are no component names
 
@@ -175,8 +183,9 @@ correlation with its published units and accuracy — is in the
 
 ### Vectorized numpy batch API
 
-Every calculation has a `_batch` sibling that takes numpy arrays and releases
-the GIL, running the sweep in parallel across cores:
+The PT flash, the four bubble/dew solvers, `z_factor`, `ln_phi` and
+`enthalpy_entropy` each have a `_batch` sibling that takes numpy arrays and
+releases the GIL, running the sweep in parallel across cores:
 
 ```python
 import numpy as np
@@ -237,7 +246,9 @@ P = Q_(3.5, "bar").to("kPa")      # 350 kPa
 - **6 flash calculation types** — bubble/dew point (T/P), isothermal
   (Rachford-Rice), adiabatic
 - **Parameter regression** — kij (binary interaction) and Aij (activity
-  model)
+  model), via `vle._engine.fit_kij_py` / `fit_aij_py`
+- **Steam tables** (`vle.steam`) — IAPWS-IF97 states, saturation rows,
+  transport properties, batch numpy API
 - **Petroleum characterization** (`vle.petroleum`, 0.15.0) — a crude assay
   into pseudocomponents: D86 ↔ TBP ↔ D2887 ↔ EFV curve interconversion, TBP
   cutting by volume / boiling range / product boundary, four critical-property

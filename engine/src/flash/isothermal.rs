@@ -20,12 +20,14 @@
 //!    two-phase solve: on a 21 600-point hydrocarbon grid it changed no
 //!    converged answer (`OPTIMIZATION_PLAN_PART1.md` §10).
 //! 4. **Single-phase check** — before a cubic flash returns "single phase",
-//!    a pure-component tangent-plane screen (one feed ln φ + one pure cubic
-//!    per component) looks for a phase the K-loop could not see — water out
-//!    of a hydrocarbon, the case where every Wilson Kᵢ < 1. It proves
-//!    instability when it fires and cannot fire on a stable feed; when it
-//!    does, the multi-seed stability test and a retry find the split
-//!    (`OPTIMIZATION_PLAN_PART1.md` §13).
+//!    two cheap signals decide whether to run the full stability test: the
+//!    state is within a factor of e in pressure of Wilson's bubble/dew window
+//!    (azeotropes, where Wilson's K is on the wrong side of the boundary), or
+//!    a pure-component tangent-plane screen passes close to a pure corner
+//!    (water out of a hydrocarbon). When the test proves a split, the flash
+//!    is re-run from its trial phase with each phase on its own lower-Gibbs
+//!    root, so a liquid–liquid split is reachable too
+//!    (`OPTIMIZATION_PLAN_PART1.md` §13, §20, §23).
 //!
 //! 5. **Newton finish** — once the ln-K residual is small and successive
 //!    substitution is contracting slowly, the loop switches to Newton on the
@@ -66,6 +68,7 @@ use super::stability::{SCREEN_MARGIN, Seeds, Stability, pure_component_screen, s
 use super::system::min_gibbs_ln_phi_cached_into;
 use super::system::{SystemSpec, SystemTpCache, ln_k_values_cached_into, phase_ln_phi_jacobian};
 use crate::eos::{LiquidModel, PhaseId, VaporModel};
+use crate::mixture::{ln_phi_mix_min_gibbs_root_into, z_mix};
 
 // ===========================================================================
 // Reusable workspace (Part 1 §1 of the performance audit).
@@ -152,7 +155,11 @@ pub struct FlashResult {
     /// exit reports 0; a result produced by the non-convergence stability
     /// fallback reports at least the caller's `max_iter`.
     pub iterations: usize,
-    /// `true` if the feed split into two phases; `false` if the flash
+    /// `true` if the feed split into two phases. For a cubic system they may
+    /// be two liquids; `beta` is then the mole fraction of the phase called
+    /// `y`, which a cold start makes the one with the larger molar volume (a
+    /// warm start may return the same two phases the other way round).
+    /// `false` if the flash
     /// resolved to a single phase (β clamped to 0 or 1).
     pub two_phase: bool,
 }
@@ -609,6 +616,7 @@ fn flash_impl(
         seeded_warm: warm_ok,
         check_single_phase: true,
         newton,
+        min_gibbs_roots: false,
     };
     match ss_gdem(spec, &cache, t, p, z, &mut ws, mode, tol, max_iter) {
         // The loop ran out of iterations: ask the stability test before
@@ -709,6 +717,30 @@ struct Loop {
     check_single_phase: bool,
     /// Allow the Newton finish ([`newton_step`]) near the solution.
     newton: bool,
+    /// Evaluate **both** phases on their own lower-Gibbs cubic root instead of
+    /// `x` on the liquid root and `y` on the vapor root. Set by the retries
+    /// ([`retry_from_trial`]), whose two phases may both be liquids.
+    min_gibbs_roots: bool,
+}
+
+/// `ln Kᵢ = ln φ̂ᵢ(x) − ln φ̂ᵢ(y)` with each phase on its own lower-Gibbs
+/// cubic root — no assumption about which phase is a vapor. φ-φ only (the
+/// callers have checked). At a vapor–liquid solution the lower-Gibbs roots
+/// *are* the liquid and vapor roots, so the answer is the ordinary one.
+fn ln_k_min_gibbs_into(
+    spec: &SystemSpec,
+    cache: &SystemTpCache,
+    x: &[f64],
+    y: &[f64],
+    out: &mut [f64],
+) -> Result<(), FlashError> {
+    let mut phi_y: WorkVec = smallvec::smallvec![0.0; y.len()];
+    min_gibbs_ln_phi_cached_into(spec, cache, x, out)?;
+    min_gibbs_ln_phi_cached_into(spec, cache, y, &mut phi_y)?;
+    for (o, v) in out.iter_mut().zip(phi_y.iter()) {
+        *o -= v;
+    }
+    Ok(())
 }
 
 /// ln-K residual below which the loop may switch from successive
@@ -911,7 +943,11 @@ fn ss_gdem(
 
         // Recompute K from the fugacity models — in log form, so the residual
         // below is a plain subtraction instead of a division and a logarithm.
-        ln_k_values_cached_into(spec, cache, &ws.x, &ws.y, &mut ws.ln_k_new)?;
+        if mode.min_gibbs_roots {
+            ln_k_min_gibbs_into(spec, cache, &ws.x, &ws.y, &mut ws.ln_k_new)?;
+        } else {
+            ln_k_values_cached_into(spec, cache, &ws.x, &ws.y, &mut ws.ln_k_new)?;
+        }
         model_seen = true;
 
         // ln-K residual r = ln K_new − ln K.
@@ -1038,21 +1074,27 @@ fn ss_gdem(
 }
 
 /// The check every single-phase exit of a cubic flash runs before it is
-/// returned (OPTIMIZATION_PLAN_PART1 §13).
+/// returned (OPTIMIZATION_PLAN_PART1 §13, §20, §23).
 ///
 /// The flash calls a feed single-phase when Rachford–Rice has no root under
 /// its current K — at a cold start that is Wilson's K, before any fugacity
-/// has been evaluated. For a liquid–liquid split that is the wrong answer
-/// whenever every Wilson Kᵢ < 1: on PR water/hydrocarbon it was wrong at 42 %
-/// of a T–P grid. So, first, the pure-component TPD screen
-/// ([`pure_component_screen`]): one mixture ln φ at the feed plus one pure
-/// cubic per component. It *proves* instability when it fires and cannot
-/// fire on a stable feed, so on hydrocarbon systems this is the whole cost.
-/// When it fires, the multi-seed stability test supplies a trial-phase K and
-/// the flash is re-run once from it (no further checks). A genuine split is
-/// returned; otherwise `None` and the single-phase answer stands — the
-/// screen proved instability the two-phase flash could not resolve, which a
-/// three-phase region does (see the §13 notes).
+/// has been evaluated. Two cheap signals say when that verdict needs the full
+/// multi-seed stability test, and between them they cover opposite cases:
+///
+/// * **Close to Wilson's own bubble/dew window** ([`wilson_window_distance`]
+///   below [`WILSON_MARGIN`]). Wilson knows nothing about non-ideality, so
+///   the true boundary lies a factor of the liquid's activity coefficients
+///   away from his. That is the azeotrope case: ethane/CO₂ 50/50 boils above
+///   Wilson's bubble pressure, and every Wilson Kᵢ < 1 in between.
+/// * **Close to a pure corner of the Gibbs surface**
+///   ([`pure_component_screen`] below [`SCREEN_MARGIN`]): one mixture ln φ at
+///   the feed plus one pure cubic per component. That is the immiscible case
+///   — water out of a hydrocarbon — at any distance from Wilson's window.
+///
+/// Both margins only decide where to look. What is reported stays rigorous: a
+/// split is returned only when a trial phase reaches tm < 0 and the flash
+/// re-run from it ([`retry_from_trial`]) converges to two phases. Otherwise
+/// `None`, and the single-phase answer stands.
 fn single_phase_check(
     spec: &SystemSpec,
     cache: &SystemTpCache,
@@ -1065,33 +1107,74 @@ fn single_phase_check(
     if !matches!(spec.liquid, LiquidModel::Cubic(_)) || z.iter().any(|&zi| zi <= 0.0) {
         return None;
     }
-    let mut ln_phi_feed: WorkVec = smallvec::smallvec![0.0; z.len()];
-    min_gibbs_ln_phi_cached_into(spec, cache, z, &mut ln_phi_feed).ok()?;
-    let min_tm = pure_component_screen(spec, cache, t, p, z, &ln_phi_feed)?;
-    // Far from every pure corner: accept the single-phase answer. Inside the
-    // margin the full test decides — it costs n + 2 trials on a stable feed,
-    // which is why it is not run on every exit (§20).
-    if min_tm >= SCREEN_MARGIN {
-        return None;
+    // The Wilson distance goes first: n exponentials, against a mixture ln φ
+    // and n cubic solves for the screen.
+    if wilson_window_distance(spec, t, p, z) >= WILSON_MARGIN {
+        let mut ln_phi_feed: WorkVec = smallvec::smallvec![0.0; z.len()];
+        min_gibbs_ln_phi_cached_into(spec, cache, z, &mut ln_phi_feed).ok()?;
+        let min_tm = pure_component_screen(spec, cache, t, p, z, &ln_phi_feed)?;
+        if min_tm >= SCREEN_MARGIN {
+            return None;
+        }
     }
     let budget = max_iter.saturating_mul(FALLBACK_ITER_FACTOR);
-    // All n + 2 seeds, also inside the margin: the Wilson pair alone left 10
-    // of the 32 tuning-sweep misses and 24 of the 87 held-out ones (§20).
+    // All n + 2 seeds: the Wilson pair alone left 10 of the 32 tuning-sweep
+    // misses and 24 of the 87 held-out ones (§20).
     let v = stability_cached(spec, cache, t, p, z, budget, Seeds::WilsonThenPure).ok()?;
     retry_from_trial(spec, cache, t, p, z, &v.verdict, tol, budget).map(Ok)
 }
 
-/// Re-flash once from an unstable verdict's trial phase, trying both
-/// orientations of its K estimate, and return the first genuine split.
+/// How far outside Wilson's own two-phase window a state lies, as a
+/// dimensionless `|ln P|` distance: `max(−ln Σ zᵢKᵢ, −ln Σ zᵢ/Kᵢ)`.
 ///
-/// Which side of the flash the incipient phase belongs on is not knowable in
-/// advance for a near-pure trial: water condensing out of a vapor feed is the
-/// `x` side, water separating from a hydrocarbon liquid is either. The
-/// seed's own guess (`trial_k`) is tried first, then its inverse. Measured on
-/// the §13 water/hydrocarbon sweep: the guess alone resolves 9 088 of the
-/// grid's splits, orienting by the feed's single-phase label alone 8 211,
-/// both in turn more than either (OPTIMIZATION_PLAN_PART1 §13). The retries
-/// run without the single-phase check, so they cannot recurse.
+/// With Wilson's `Kᵢ ∝ 1/P`, `Σ zᵢKᵢ = P_bubble/P` and `Σ zᵢ/Kᵢ = P/P_dew`, so
+/// this is `ln(P/P_bubble)` above the bubble point, `ln(P_dew/P)` below the
+/// dew point, and negative between them. `t` in **K**, `p` in **kPa
+/// absolute**.
+fn wilson_window_distance(spec: &SystemSpec, t: f64, p: f64, z: &[f64]) -> f64 {
+    let (mut s_bubble, mut s_dew) = (0.0, 0.0);
+    for (comp, &zi) in spec.components.iter().zip(z) {
+        let k = wilson_ln_k(comp, t, p).exp();
+        s_bubble += zi * k;
+        s_dew += zi / k;
+    }
+    (-f64::ln(s_bubble)).max(-f64::ln(s_dew))
+}
+
+/// Distance from Wilson's bubble/dew window ([`wilson_window_distance`])
+/// inside which a single-phase answer is always checked by the full stability
+/// test. 1.0 is a factor of e in pressure.
+///
+/// Measured on 132 000 points of eleven azeotropic and close-boiling
+/// binaries (`OPTIMIZATION_PLAN_PART1.md` §23): a margin of 0.5 already finds
+/// every split that running the test on *every* exit finds, 0.3 leaves 142 of
+/// them. The rest is headroom, and costs nothing measurable over 0.7. A more
+/// strongly non-ideal mixture than that is the pure screen's case.
+const WILSON_MARGIN: f64 = 1.0;
+
+/// Re-flash once from an unstable verdict's trial phase and return the split,
+/// if it is a genuine one.
+///
+/// The retry evaluates **each phase on its own lower-Gibbs cubic root**
+/// (`Loop::min_gibbs_roots`), exactly as the stability test did when it found
+/// the trial phase. The ordinary loop puts `y` on the vapor root, and where
+/// both phases are liquids that iteration cannot reach the split the test has
+/// just proved: until §23 it left cold CO₂/n-butane and n-hexane/ethanol
+/// single-phase with a proof of instability in hand. With no liquid/vapor
+/// roles there is also no orientation to guess, so one retry replaces the two
+/// (trial K and its inverse) of §13.
+///
+/// A system whose vapor is another model than its liquid (two different
+/// cubics, a virial vapor) has no common Gibbs surface to pick a root on. It
+/// keeps the §13 retry: fixed roots, the trial K and then its inverse.
+///
+/// The phases are named afterwards: `y` is the one with the larger molar
+/// volume. For a vapor–liquid split that is the vapor. For a liquid–liquid
+/// split it is a convention, and β is the mole fraction of that phase, not a
+/// vapor fraction. A warm-started flash that converges directly keeps
+/// the order of the K it was given.
+///
+/// The retry runs without the single-phase check, so it cannot recurse.
 #[allow(clippy::too_many_arguments)]
 fn retry_from_trial(
     spec: &SystemSpec,
@@ -1106,25 +1189,50 @@ fn retry_from_trial(
     let Stability::Unstable { trial_k, .. } = verdict else {
         return None;
     };
+    // One EOS for both phases: the case the lower-Gibbs-root retry is for.
+    let same_eos = match (spec.vapor, spec.liquid) {
+        (VaporModel::Cubic(ve), LiquidModel::Cubic(le)) if ve == le => Some(le),
+        _ => None,
+    };
     let mut retry = FlashWorkspace::new(z.len());
-    for invert in [false, true] {
+    // SS + GDEM only: the retry starts far from the answer, on the unstable
+    // side, and is the path §12–§13 and §23 validated.
+    let mut run = |invert: bool| -> Option<FlashResult> {
         for (dst, &k) in retry.ln_k.iter_mut().zip(trial_k) {
             *dst = if invert { -k.ln() } else { k.ln() };
         }
-        // SS + GDEM only: the retries start far from the answer, on the
-        // unstable side, and are the path §12–§13 validated.
         let mode = Loop {
             seeded_warm: false,
             check_single_phase: false,
             newton: false,
+            min_gibbs_roots: same_eos.is_some(),
         };
-        if let Ok(r) = ss_gdem(spec, cache, t, p, z, &mut retry, mode, tol, budget) {
-            if r.two_phase {
-                return Some(r);
+        ss_gdem(spec, cache, t, p, z, &mut retry, mode, tol, budget)
+            .ok()
+            .filter(|r| r.two_phase)
+    };
+    let Some(eos) = same_eos else {
+        return run(false).or_else(|| run(true));
+    };
+    let mut r = run(false)?;
+    // Z on the lower-Gibbs root; at equal (T, P) the larger Z is the larger
+    // molar volume. An unreadable root leaves the phases as they are.
+    let mix = spec.mixture_spec(eos);
+    let z_factor = |w: &[f64]| -> Option<f64> {
+        let mut scratch: WorkVec = smallvec::smallvec![0.0; w.len()];
+        let root = ln_phi_mix_min_gibbs_root_into(&mix, t, p, w, &mut scratch).ok()?;
+        z_mix(&mix, t, p, w, root).ok()
+    };
+    if let (Some(zx), Some(zy)) = (z_factor(&r.x), z_factor(&r.y)) {
+        if zx > zy {
+            std::mem::swap(&mut r.x, &mut r.y);
+            r.beta = 1.0 - r.beta;
+            for k in r.k.iter_mut() {
+                *k = k.recip();
             }
         }
     }
-    None
+    Some(r)
 }
 
 /// Largest `|ln Kᵢ|` at which a converged split is treated as no split.
@@ -1680,8 +1788,7 @@ mod tests {
     #[test]
     fn water_condensing_out_of_a_vapor_single_phase_exit_is_found() {
         // Same system at 310.17 K / 11.65 kPa: the flash's Wilson exit said
-        // "vapor"; stability (pure-water seed) says water condenses. Needs
-        // the retry's second, inverted orientation.
+        // "vapor"; stability (pure-water seed) says water condenses.
         let comps = water_hexane();
         let kij = vec![vec![0.0, 0.5], vec![0.5, 0.0]];
         let spec = SystemSpec {
@@ -1700,9 +1807,10 @@ mod tests {
     #[test]
     fn a_near_pure_incipient_phase_is_resolved() {
         // Water/n-hexane at 150 K / 10 kPa: the incipient phase is almost
-        // pure water and the trial K is extreme (≈ [2, 1e-67]). With only
-        // the trial's own orientation the retry collapsed back to single
-        // phase; the inverted one resolves it.
+        // pure water and the trial K is extreme (≈ [2, 1e-67]). Both phases
+        // are liquids. Until §23 the retry held y on the vapor root and
+        // returned hexane *vapor* here — a split whose Gibbs energy (−10.68)
+        // is far above the liquid–liquid one (−17.35).
         let comps = water_hexane();
         let kij = vec![vec![0.0, 0.5], vec![0.5, 0.0]];
         let spec = SystemSpec {
@@ -1711,7 +1819,10 @@ mod tests {
         };
         let z = [0.5, 0.5];
         let r = flash_isothermal(&spec, 150.0, 10.0, &z, 1e-10, 200).unwrap();
-        assert_split(&spec, 150.0, 10.0, &z, &r);
+        assert_stable_split(&spec, 150.0, 10.0, &z, &r);
+        let split = r.beta * gibbs(&spec, 150.0, 10.0, &r.y)
+            + (1.0 - r.beta) * gibbs(&spec, 150.0, 10.0, &r.x);
+        assert!((split + 17.355).abs() < 0.01, "G/RT = {split}");
     }
 
     #[test]
@@ -1958,6 +2069,131 @@ mod tests {
         assert!(min_tm > 0.0 && min_tm < SCREEN_MARGIN, "min tm {min_tm}");
         let r = flash_isothermal(&spec, t, p, &z, 1e-10, 200).unwrap();
         assert_split(&spec, t, p, &z, &r);
+    }
+
+    /// Ethane, CO₂, n-butane: enough of each to build the §23 cases.
+    fn azeotrope_component(name: &str) -> Component {
+        let (tc, pc, omega) = match name {
+            "ethane" => (305.32, 4872.0, 0.099),
+            "carbon dioxide" => (304.12, 7374.0, 0.225),
+            "n-butane" => (425.12, 3796.0, 0.200),
+            other => unreachable!("no test data for {other}"),
+        };
+        Component {
+            name: name.into(),
+            tc,
+            pc,
+            omega,
+            ..Component::default()
+        }
+    }
+
+    /// ln φ̂ of `w` on its lower-Gibbs root.
+    fn min_gibbs(spec: &SystemSpec, t: f64, p: f64, w: &[f64]) -> Vec<f64> {
+        let cache = SystemTpCache::new(spec, t, p).unwrap();
+        let mut out = vec![0.0; w.len()];
+        min_gibbs_ln_phi_cached_into(spec, &cache, w, &mut out).unwrap();
+        out
+    }
+
+    /// Dimensionless Gibbs energy `Σ wᵢ(ln wᵢ + ln φ̂ᵢ)` of one phase.
+    fn gibbs(spec: &SystemSpec, t: f64, p: f64, w: &[f64]) -> f64 {
+        min_gibbs(spec, t, p, w)
+            .iter()
+            .zip(w)
+            .map(|(lnphi, wi)| wi * (wi.ln() + lnphi))
+            .sum()
+    }
+
+    /// The split closes the mass balance, is isofugacity with each phase on
+    /// its lower-Gibbs root, and has a lower Gibbs energy than the feed.
+    fn assert_stable_split(spec: &SystemSpec, t: f64, p: f64, z: &[f64], r: &FlashResult) {
+        assert!(r.two_phase && r.beta > 0.0 && r.beta < 1.0, "{t} K: {r:?}");
+        let (lx, ly) = (min_gibbs(spec, t, p, &r.x), min_gibbs(spec, t, p, &r.y));
+        for i in 0..z.len() {
+            let mix = r.beta * r.y[i] + (1.0 - r.beta) * r.x[i];
+            assert!((mix - z[i]).abs() < 1e-9, "mass balance {i}");
+            let (fx, fy) = (r.x[i].ln() + lx[i], r.y[i].ln() + ly[i]);
+            assert!((fx - fy).abs() < 1e-7, "isofugacity {i}: {fx} vs {fy}");
+        }
+        let split = r.beta * gibbs(spec, t, p, &r.y) + (1.0 - r.beta) * gibbs(spec, t, p, &r.x);
+        assert!(
+            split < gibbs(spec, t, p, z) - 1e-6,
+            "split does not lower G"
+        );
+    }
+
+    #[test]
+    fn an_azeotropic_split_behind_a_wilson_single_phase_exit_is_found() {
+        // §23. Ethane/CO₂ 50/50 (PR, kij 0.15): a positive azeotrope. At
+        // 247 K and 19.5 atm the feed is two-phase, but every Wilson Kᵢ < 1
+        // and the pure-component screen is far from its margin, so until §23
+        // this returned "single-phase liquid".
+        let comps = [
+            azeotrope_component("ethane"),
+            azeotrope_component("carbon dioxide"),
+        ];
+        let kij = vec![vec![0.0, 0.15], vec![0.15, 0.0]];
+        let mut spec = pr_system(&comps);
+        spec.kij = &kij;
+        let z = [0.5, 0.5];
+        let (t, p) = (247.0, 19.5 * 101.325);
+        for c in &comps {
+            assert!(wilson_ln_k(c, t, p) < 0.0, "the premise: Wilson K < 1");
+        }
+        let cache = SystemTpCache::new(&spec, t, p).unwrap();
+        let screen =
+            pure_component_screen(&spec, &cache, t, p, &z, &min_gibbs(&spec, t, p, &z)).unwrap();
+        assert!(screen > SCREEN_MARGIN, "the premise: a quiet screen");
+        let r = flash_isothermal(&spec, t, p, &z, 1e-10, 200).unwrap();
+        assert_stable_split(&spec, t, p, &z, &r);
+        // y is the vapor: the richer phase in CO₂ on this side.
+        assert!(r.y[1] > r.x[1]);
+        // Well away from the boundary the answer is still a single phase.
+        for (t, p, beta) in [(247.0, 1200.0, 1.0), (247.0, 4000.0, 0.0)] {
+            let r = flash_isothermal(&spec, t, p, &z, 1e-10, 200).unwrap();
+            assert!(!r.two_phase && r.beta == beta, "{t} K {p} kPa: {r:?}");
+        }
+    }
+
+    #[test]
+    fn a_split_into_two_liquids_is_reached_by_the_retry() {
+        // §23. CO₂/n-butane 60/40 at 200 K and 1 013 kPa: two liquids. The
+        // stability test proved the split before §23 too, but the retry kept
+        // y on the vapor root and could not converge to it.
+        let comps = [
+            azeotrope_component("carbon dioxide"),
+            azeotrope_component("n-butane"),
+        ];
+        let kij = vec![vec![0.0, 0.15], vec![0.15, 0.0]];
+        let mut spec = pr_system(&comps);
+        spec.kij = &kij;
+        let z = [0.6, 0.4];
+        let (t, p) = (200.0, 1013.25);
+        let r = flash_isothermal(&spec, t, p, &z, 1e-10, 200).unwrap();
+        assert_stable_split(&spec, t, p, &z, &r);
+        // Both phases are liquids, and y is the one with the larger volume.
+        let mix = spec.mixture_spec(CubicEos::PR1976);
+        let z_liq = |w: &[f64]| z_mix(&mix, t, p, w, PhaseId::Liquid).unwrap();
+        assert!(z_liq(&r.y) < 0.1 && z_liq(&r.x) < z_liq(&r.y));
+        for w in [&r.x, &r.y] {
+            let label = crate::mixture::single_phase_label(&mix, t, p, w).unwrap();
+            assert_eq!(label, PhaseId::Liquid);
+        }
+    }
+
+    #[test]
+    fn a_mixed_eos_system_keeps_the_fixed_root_retry() {
+        // Vapor on RKS, liquid on PR: no common Gibbs surface. Water/n-hexane
+        // splits at 300 K through the §13 retry, as it did before §23.
+        let comps = water_hexane();
+        let kij = vec![vec![0.0, 0.5], vec![0.5, 0.0]];
+        let mut spec = pr_system(&comps);
+        spec.kij = &kij;
+        spec.vapor = VaporModel::Cubic(CubicEos::RKS1972);
+        let z = [0.5, 0.5];
+        let r = flash_isothermal(&spec, 300.0, 1000.0, &z, 1e-10, 200).unwrap();
+        assert!(r.two_phase, "{r:?}");
     }
 
     /// A γ-φ feed between its dew and bubble pressures whose Wilson K-values
