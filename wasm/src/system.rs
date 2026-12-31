@@ -277,7 +277,8 @@ impl LiquidIn {
 pub struct SystemOptionsIn {
     /// kij matrix (N×N) for cubic phases; empty ⇒ all-zero.
     pub kij: Vec<Vec<f64>>,
-    /// Activity binary-parameter matrix (N×N); empty ⇒ all-zero.
+    /// Activity binary-parameter matrix (N×N). Required by every activity
+    /// model except the ideal solution and Scatchard-Hildebrand.
     pub aij: Vec<Vec<f64>>,
     /// NRTL non-randomness matrix αᵢⱼ (N×N, symmetric); empty ⇒ ignored.
     pub alpha: Vec<Vec<f64>>,
@@ -431,7 +432,7 @@ impl SystemCore {
             opts.delta
         };
 
-        Ok(SystemCore {
+        let system = SystemCore {
             components,
             vapor: vapor.resolve()?,
             liquid: liquid.resolve()?,
@@ -442,7 +443,11 @@ impl SystemCore {
             vl,
             delta,
             ge_model: opts.ge_model.as_deref().map(parse_activity).transpose()?,
-        })
+        };
+        // As in the UniFFI wrapper: missing model parameters are an error at
+        // construction.
+        system.spec().validate()?;
+        Ok(system)
     }
 
     /// Build from bundled-database names (case-insensitive lookup).
@@ -953,6 +958,22 @@ mod tests {
             SystemOptionsIn::default(),
         );
         assert!(matches!(r, Err(VleWasmError::NotFound { .. })));
+    }
+
+    #[test]
+    fn asymmetric_kij_is_rejected_at_construction() {
+        let opts = SystemOptionsIn {
+            kij: vec![vec![0.0, 0.2], vec![0.0, 0.0]],
+            ..Default::default()
+        };
+        let r = SystemCore::from_db(
+            &["n-heptane".into(), "n-butane".into()],
+            &VaporIn::Spec(VaporSpecIn::Cubic { eos: "pr".into() }),
+            &LiquidIn::Name("ideal".into()),
+            None,
+            opts,
+        );
+        assert!(matches!(r, Err(VleWasmError::InvalidInput { .. })));
     }
 
     #[test]

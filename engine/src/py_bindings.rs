@@ -865,6 +865,19 @@ fn liquid_molar_volume(
     liquid_molar_volume_rs(model, &comp, t)
 }
 
+/// Reject activity-model inputs the model would index out of bounds.
+fn check_activity(
+    model: ActivityModel,
+    x: &[f64],
+    aij: &[Vec<f64>],
+    alpha: &[Vec<f64>],
+    vl: &[f64],
+    delta: &[f64],
+) -> PyResult<()> {
+    crate::activity::check_inputs(model, x.len(), aij, alpha, vl, delta)
+        .map_err(PyValueError::new_err)
+}
+
 /// ln(γᵢ) for component `i`. See the Rust [`crate::activity::ln_gamma`] for the
 /// per-model `aij` convention; `alpha` is the N×N symmetric NRTL non-randomness
 /// matrix (empty for every other model); `vl` (cm³/mol) and `delta`
@@ -881,8 +894,15 @@ fn activity_ln_gamma(
     vl: Vec<f64>,
     delta: Vec<f64>,
     t: f64,
-) -> f64 {
-    ln_gamma_rs(model, i, &x, &aij, &alpha, &vl, &delta, t)
+) -> PyResult<f64> {
+    check_activity(model, &x, &aij, &alpha, &vl, &delta)?;
+    if i >= x.len() {
+        return Err(PyValueError::new_err(format!(
+            "component index {i} out of range for {} components",
+            x.len()
+        )));
+    }
+    Ok(ln_gamma_rs(model, i, &x, &aij, &alpha, &vl, &delta, t))
 }
 
 /// Excess Gibbs energy Gᴱ = RT Σ xᵢ ln γᵢ, in kJ/kmol. Args as in
@@ -897,8 +917,9 @@ fn activity_excess_gibbs(
     vl: Vec<f64>,
     delta: Vec<f64>,
     t: f64,
-) -> f64 {
-    excess_gibbs_rs(model, &x, &aij, &alpha, &vl, &delta, t)
+) -> PyResult<f64> {
+    check_activity(model, &x, &aij, &alpha, &vl, &delta)?;
+    Ok(excess_gibbs_rs(model, &x, &aij, &alpha, &vl, &delta, t))
 }
 
 /// Excess enthalpy Hᴱ (analytical), in kJ/kmol. Args as in [`activity_excess_gibbs`].
@@ -912,8 +933,9 @@ fn activity_excess_enthalpy(
     vl: Vec<f64>,
     delta: Vec<f64>,
     t: f64,
-) -> f64 {
-    excess_enthalpy_rs(model, &x, &aij, &alpha, &vl, &delta, t)
+) -> PyResult<f64> {
+    check_activity(model, &x, &aij, &alpha, &vl, &delta)?;
+    Ok(excess_enthalpy_rs(model, &x, &aij, &alpha, &vl, &delta, t))
 }
 
 /// Excess entropy Sᴱ = (Hᴱ − Gᴱ)/T, in kJ/(kmol·K). Args as in
@@ -928,8 +950,9 @@ fn activity_excess_entropy(
     vl: Vec<f64>,
     delta: Vec<f64>,
     t: f64,
-) -> f64 {
-    excess_entropy_rs(model, &x, &aij, &alpha, &vl, &delta, t)
+) -> PyResult<f64> {
+    check_activity(model, &x, &aij, &alpha, &vl, &delta)?;
+    Ok(excess_entropy_rs(model, &x, &aij, &alpha, &vl, &delta, t))
 }
 
 // ──────────────────────────────────────────────────────────────────────

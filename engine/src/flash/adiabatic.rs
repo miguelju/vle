@@ -111,6 +111,56 @@ fn stream_enthalpy(
     Ok(res.beta * h_vap + (1.0 - res.beta) * h_liq)
 }
 
+/// The split of a feed that boils at constant temperature — a pure fluid or
+/// an exact azeotrope — at its boiling point `t`.
+///
+/// There `H(T)` jumps from the liquid's to the vapor's, no temperature gives
+/// an enthalpy in between, and the lever rule does:
+/// `β = (H_feed − H_L)/(H_V − H_L)`, with both phases at the feed composition.
+///
+/// `None` unless `t` really is such a point: the feed's own liquid and vapor
+/// cubic roots differ and give the same `ln φ̂ᵢ` for every component present,
+/// and `h_feed` lies between their enthalpies. `t` in **K**, `p` in **kPa
+/// absolute**, enthalpies in **kJ/kmol**.
+fn boiling_split(
+    spec: &SystemSpec,
+    t: f64,
+    p: f64,
+    z: &[f64],
+    h_feed: f64,
+    t_ref: f64,
+    p_ref: f64,
+) -> Result<Option<AdiabaticResult>, FlashError> {
+    let (le, ve) = cubic_pair(spec)?;
+    let to_thermo = |e: crate::mixture::MixError| FlashError::Thermo(e.to_string());
+    let (liq, vap) = (spec.mixture_spec(le), spec.mixture_spec(ve));
+    let ln_phi_l = crate::mixture::ln_phi_mix(&liq, t, p, z, PhaseId::Liquid).map_err(to_thermo)?;
+    let ln_phi_v = crate::mixture::ln_phi_mix(&vap, t, p, z, PhaseId::Vapor).map_err(to_thermo)?;
+    // The bracket is 1e-8 K wide, which moves ln φ̂ by about 1e-10.
+    let boils = (0..z.len()).all(|i| z[i] == 0.0 || (ln_phi_l[i] - ln_phi_v[i]).abs() < 1e-7);
+    let h = |mix, phase| {
+        phase_enthalpy_entropy(mix, t, p, z, phase, t_ref, p_ref, &[], &[])
+            .map(|hs| hs.0)
+            .map_err(to_thermo)
+    };
+    let (h_l, h_v) = (h(&liq, PhaseId::Liquid)?, h(&vap, PhaseId::Vapor)?);
+    if !boils || !(h_l..=h_v).contains(&h_feed) || h_v <= h_l {
+        return Ok(None);
+    }
+    Ok(Some(AdiabaticResult {
+        t,
+        flash: FlashResult {
+            beta: (h_feed - h_l) / (h_v - h_l),
+            x: z.to_vec(),
+            y: z.to_vec(),
+            k: vec![1.0; z.len()],
+            iterations: 0,
+            two_phase: true,
+        },
+        enthalpy: h_feed,
+    }))
+}
+
 /// Adiabatic (PH) flash: find `T` such that the flashed stream enthalpy at
 /// `(T, p)` equals `h_feed`.
 ///
@@ -133,7 +183,8 @@ fn stream_enthalpy(
 /// [`FlashError::NoConvergence`] if `h_feed` is not bracketed by
 /// `[H(t_lo), H(t_hi)]`, the cap is hit, or the temperature bracket collapses
 /// (below 1e-8 K) while `|H − H_feed|` is still above `tol` — a jump in
-/// `H(T)`, which only an inconsistent phase decision can produce;
+/// `H(T)` that is not a boiling point, which only an inconsistent phase
+/// decision can produce;
 /// [`FlashError::Thermo`] on a thermodynamic failure.
 #[allow(clippy::too_many_arguments)]
 pub fn flash_adiabatic(
@@ -191,7 +242,13 @@ pub fn flash_adiabatic(
         let (g_mid, res) = eval(mid, &mut warm)?;
         if g_mid.abs() >= tol && (hi - lo) < 1e-8 {
             // The bracket has shrunk to nothing but the residual has not:
-            // H(T) jumps here. Report it rather than return a wrong T.
+            // H(T) jumps here. For a pure fluid (or an exact azeotrope) that
+            // jump is its boiling point, and the vapor fraction is what the
+            // enthalpy fixes.
+            if let Some(r) = boiling_split(spec, mid, p, z, h_feed, t_ref, p_ref)? {
+                return Ok(r);
+            }
+            // Anything else: report it rather than return a wrong T.
             return Err(FlashError::NoConvergence {
                 what: "adiabatic flash (bracket collapsed on an enthalpy jump)",
                 iters: iter + 1,

@@ -211,6 +211,73 @@ pub fn ln_gamma(
     }
 }
 
+/// Check that `model` has the parameters it needs for `n` components, before
+/// any of them is indexed. The arguments are those of [`ln_gamma`].
+///
+/// The model functions themselves index straight into the slices: a missing
+/// `aij` was a panic (through PyO3 a `PanicException`, which `except
+/// Exception` does not catch), a zero liquid volume made Wilson's Λ infinite,
+/// a third component was silently given component 2's Margules γ, and a
+/// missing solubility parameter silently turned regular-solution theory into
+/// an ideal solution. Every flash and property entry point calls this first.
+///
+/// # Errors
+/// A message naming the model and the missing or unusable input.
+pub fn check_inputs(
+    model: ActivityModel,
+    n: usize,
+    aij: &[Vec<f64>],
+    alpha: &[Vec<f64>],
+    vl: &[f64],
+    delta: &[f64],
+) -> Result<(), String> {
+    let square = |what: &str, m: &[Vec<f64>]| {
+        if m.len() == n && m.iter().all(|row| row.len() == n) {
+            Ok(())
+        } else {
+            Err(format!("{model:?} needs a {n}×{n} {what} matrix"))
+        }
+    };
+    let positive = |what: &str, v: &[f64]| {
+        if v.len() != n {
+            return Err(format!("{model:?} needs one {what} per component ({n})"));
+        }
+        // `!(a > 0.0)` rather than `a <= 0.0`, so that NaN is rejected too.
+        match v.iter().position(|&a| !(a > 0.0 && a.is_finite())) {
+            None => Ok(()),
+            Some(i) => Err(format!(
+                "{model:?} needs a positive {what} for every component; component {i} has {}",
+                v[i]
+            )),
+        }
+    };
+    match model {
+        ActivityModel::IdealSolution => Ok(()),
+        ActivityModel::VanLaar => square("aij", aij),
+        ActivityModel::Margules => {
+            if n != 2 {
+                return Err(format!(
+                    "Margules is a binary model here, and this mixture has {n} component(s); \
+                     use NRTL or Wilson"
+                ));
+            }
+            square("aij", aij)
+        }
+        ActivityModel::Wilson => {
+            square("aij", aij)?;
+            positive("liquid molar volume (vl)", vl)
+        }
+        ActivityModel::Nrtl => {
+            square("aij", aij)?;
+            square("alpha", alpha)
+        }
+        ActivityModel::ScatchardHildebrand => {
+            positive("liquid molar volume (vl)", vl)?;
+            positive("solubility parameter (delta)", delta)
+        }
+    }
+}
+
 /// Column sums `Sⱼ = Σₖ xₖ Gₖⱼ` and `Cⱼ = Σₖ xₖ τₖⱼ Gₖⱼ` for NRTL (f64).
 fn nrtl_column_sums(
     x: &[f64],
@@ -1349,5 +1416,51 @@ mod tests {
         let ge = excess_gibbs(ActivityModel::VanLaar, &x, &a_dimless, &[], &[], &[], t);
         let cp = excess_cp(ActivityModel::VanLaar, &x, &a_dimless, &[], &[], &[], t);
         assert!((cp - ge / t).abs() < 1e-9, "{cp} vs {}", ge / t);
+    }
+
+    #[test]
+    fn check_inputs_rejects_what_the_models_would_index_or_ignore() {
+        use ActivityModel::*;
+        let m2 = vec![vec![0.0, 1.0], vec![1.0, 0.0]];
+        let m3 = vec![vec![0.0; 3]; 3];
+        let ok = |model, n, aij: &[Vec<f64>], alpha: &[Vec<f64>], vl: &[f64], delta: &[f64]| {
+            check_inputs(model, n, aij, alpha, vl, delta).is_ok()
+        };
+        // Complete inputs pass.
+        assert!(ok(IdealSolution, 3, &[], &[], &[], &[]));
+        assert!(ok(Margules, 2, &m2, &[], &[], &[]));
+        assert!(ok(VanLaar, 2, &m2, &[], &[], &[]));
+        assert!(ok(Wilson, 2, &m2, &[], &[40.0, 18.0], &[]));
+        assert!(ok(Nrtl, 2, &m2, &m2, &[], &[]));
+        assert!(ok(
+            ScatchardHildebrand,
+            2,
+            &[],
+            &[],
+            &[89.0, 108.0],
+            &[9.2, 8.2]
+        ));
+        // Missing matrices, a ternary Margules, and zero volumes or δ do not.
+        assert!(!ok(VanLaar, 2, &[], &[], &[], &[]));
+        assert!(!ok(Nrtl, 2, &m2, &[], &[], &[]));
+        assert!(!ok(Margules, 3, &m3, &[], &[], &[]));
+        assert!(!ok(Wilson, 2, &m2, &[], &[0.0, 74.0], &[]));
+        assert!(!ok(Wilson, 2, &m2, &[], &[], &[]));
+        assert!(!ok(
+            ScatchardHildebrand,
+            2,
+            &[],
+            &[],
+            &[89.0, 108.0],
+            &[0.0, 0.0]
+        ));
+        assert!(!ok(
+            ScatchardHildebrand,
+            2,
+            &[],
+            &[],
+            &[89.0, 108.0],
+            &[f64::NAN, 8.2]
+        ));
     }
 }

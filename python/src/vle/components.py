@@ -86,6 +86,12 @@ class Component:
     solubility_param: float = 0.0  # Hildebrand δ, (cal/cm³)^½ — Grayson-Streed γ
     watson_k: float = 0.0  # Watson K_W — Braun K10's Maxwell-Bonnell correction
     zra: float = 0.0  # Rackett Z_RA — Peneloux shift (else correlated from ω)
+    # Fitted constants that only some EOS variants read (all dimensionless).
+    # The database ships none of them; set them with ``dataclasses.replace``.
+    prsv_k1: float = 0.0  # PRSV1986 κ₁; 0.0 is its published fallback
+    m_polar: float = 0.0  # RKSmn1980, PRMmn1989, RKSATmn1995, PRATmng1997
+    n_polar: float = 0.0  # same four variants
+    g_polar: float = 0.0  # RKSATmn1995, PRATmng1997
 
 
 @lru_cache(maxsize=1)
