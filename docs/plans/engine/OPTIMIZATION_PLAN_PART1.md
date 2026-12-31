@@ -1680,7 +1680,7 @@ Python `test_stability_stops_a_trial_that_is_returning_to_the_feed`.
 
 ---
 
-## 23. Addendum (2026-12-31, unreleased): azeotropic splits returned as one phase
+## 23. Addendum (v0.21.0, 2026-12-31): azeotropic splits returned as one phase
 
 Found by comparing v0.20.1 with an independent flash on ethane/CO₂ 50/50: 76
 of about 85 two-phase points came back as "single phase", with no error.
