@@ -33,7 +33,8 @@ themselves.
 numerics. `0.12.0` added a `FlashError` variant, which is a breaking
 change for a downstream exhaustive `match`, and `0.19.0` changed what
 `stability_analysis` returns for an unconverged trial, and `0.20.0` changed
-how a single-phase flash result is labelled liquid or vapor — that is the kind of
+how a single-phase flash result is labelled liquid or vapor, and `0.21.0` rejects
+models that lack a parameter — that is the kind of
 latitude the `0.` still buys. The numerical core is settled; the surface is not yet frozen.
 
 Known gaps, stated rather than implied: `k_values_with_derivs` and
@@ -44,9 +45,9 @@ phases (no three-phase VLLE answer); and `critical_point` can reject a root
 but not certify one. The isothermal flash's Newton finish, listed here as
 missing through `0.19.0`, shipped in `0.20.0`.
 
-**On `main`, not released yet:** `flash_isothermal` no longer returns "single phase" for azeotropic mixtures that are two-phase (705 wrong answers on 132 000 points of eleven binaries → 0), and it reaches liquid–liquid splits whose phases also have a vapor root; `y` is then the phase with the larger molar volume. `flash_adiabatic` no longer gives such a phase a vapor enthalpy. Cost: `isothermal_liquid_n2` 2.9 → 5.2 µs, `adiabatic_pr_binary` 12.9 → 16.3 µs. Through `0.20.1`, check a surprising single-phase answer with `stability_analysis`.
+`0.21.0` — a **correctness release**: some results change, and incomplete models are now an error. `flash_isothermal` no longer returns "single phase" for azeotropic mixtures that are two-phase (705 wrong answers on 132 000 points of eleven binaries → 0), and it reaches liquid–liquid splits whose phases also have a vapor root; `y` is then the phase with the larger molar volume. `flash_adiabatic` no longer gives such a phase a vapor enthalpy. Cost: `isothermal_liquid_n2` 2.9 → 5.2 µs, `adiabatic_pr_binary` 12.9 → 16.3 µs. Through `0.20.1`, check a surprising single-phase answer with `stability_analysis`.
 
-Also on `main`: the γ-φ liquid entropy no longer depends on pressure, and the OL-family α carries its temperature derivative (Cp and ∂ln φ̂/∂T were wrong). `SystemSpec::validate` (new) and the solvers return `InvalidInput` for a model without the parameters it needs — a missing `aij` used to panic — for Margules with other than two components, and for an asymmetric `kij` outside `IIVDW`. `flash_adiabatic` solves a pure fluid inside the two-phase dome.
+The γ-φ liquid entropy no longer depends on pressure, and the OL-family α carries its temperature derivative (Cp and ∂ln φ̂/∂T were wrong). `SystemSpec::validate` (new) and the solvers return `InvalidInput` for a model without the parameters it needs — a missing `aij` used to panic — for Margules with other than two components, and for an asymmetric `kij` outside `IIVDW`. `flash_adiabatic` solves a pure fluid inside the two-phase dome.
 
 `0.20.1` — a **performance fix** for `0.20.0`: `flash_isothermal` over a whole P–T phase map was 1.2–2.2× slower than on `0.19.0` when one component made up more than about 74 % of the feed (a 96 × 64 map of a 75 %-methane five-component mixture: 99 ms → 220 ms), because the single-phase check's margin sent every such state to the full stability test. `stability_analysis` now stops a trial phase that is converging back onto the feed (Michelsen's trivial-solution test): that map is back at 99 ms, `stability_analysis` on a stable feed is 2.5–6.4 µs for 2–8 components (9.5–21 µs before), and answers are unchanged except that some near-critical states that were `NoConvergence` now return their single-phase answer. `critical_point` keeps the cost of the root vetting added in `0.20.0`. Harness: `examples/phase_map_timing.rs`.
 
@@ -157,7 +158,7 @@ for the phase-by-phase technical detail.
 
 ```toml
 [dependencies]
-vle-thermo = "0.20"
+vle-thermo = "0.21"
 ```
 
 Or with `cargo add`:

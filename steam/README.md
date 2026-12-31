@@ -48,7 +48,7 @@ canon via `M_water = 18.015268 kg/kmol`.
 
 ```toml
 [dependencies]
-vle-steam = "0.20"
+vle-steam = "0.21"
 ```
 
 ## Example
