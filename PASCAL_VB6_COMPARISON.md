@@ -204,7 +204,7 @@ Pascal implements special mixing rules for Schmidt-Wenzel and Patel-Teja (mixing
 | **Residual entropy (cubic EOS)** | `EntropiaRes` via `Ental_Entro` | `ResidualProperties` | **Same formula** |
 | **dA/dT (temperature derivative)** | `Aa_T` (analytical per EOS) | `a_T` (numerical 5-point) | Same goal, different method |
 | **Reference state** | `AsignarTyP_Ho_SoReferencia` | `clsReferencesSt` | **Same concept** |
-| **Condensation enthalpy** | `EntalpiadeCondensacion` (Clausius-Clapeyron) | Via Clausius-Clapeyron | **Same approach** |
+| **Condensation enthalpy** | `EntalpiadeCondensacion` (Clapeyron, with Zᵛ − Zᴸ) | Via Clausius-Clapeyron | **Same approach** (vle: §11) |
 | **Liquid residual enthalpy** | `EntalpiaResLiq` (via condensation + excess) | Via flash + departure | **Same thermodynamic path** |
 
 ### Recommendation
@@ -311,21 +311,28 @@ and `engine/tests/ekilib_adachi.rs`.
 - **Van Laar and Margules away from the temperature of the fit**: both legacy
   programs scale Aᵢⱼ by T₁/T; vle takes the Aᵢⱼ it is given.
 
+### Gaps found and closed
+
+- **Enthalpy, entropy and Cp of an activity-model liquid with a cubic vapor**:
+  vle subtracted R·T²·d ln Psat/dT, the heat of vaporization of an *ideal*
+  vapor, while its K-values included φˢᵃᵗ and Poynting. Ekilib
+  (`TERMOIII.PAS:283-318`) multiplies that term by Zᵛ − Zᴸ and adds the
+  departure of the saturated vapor. vle now differentiates the same reference
+  fugacity the K-values use, which gives the same result: −35 633 kJ/kmol for
+  methanol/water (van Laar, RKS vapor, 350 K, 2 bar) against Ekilib's −35 615.
+  The 18 left are the liquid volume, from the component in vle and from the
+  EOS in Ekilib. The heat of vaporization of benzene had been 3 % high at
+  0.9 bar, 9 % at 3.5 bar and 23 % at 9.7 bar.
+- **Bubble pressure near a critical point**: for CO₂/butane (57.45 % CO₂,
+  k = 0.1357, Tc = 368.3 K) `bubble_pressure` found no answer from 354 K up. It
+  now follows the saturation curve up from a colder point
+  (`OPTIMIZATION_PLAN_PART1.md` §24): 78.319 bar at 357.57 K, Ekilib 78.321.
+- **`fit_kij` on the full Table 4.11** answered 0.1138, where those failures
+  began. It now answers **0.1347** with Ekilib's constants at 357.57 K. It
+  minimizes pressure errors, so it need not equal Ekilib's 0.1359.
+
 ### Known gaps in vle, not fixed yet
 
-- **Enthalpy of an activity-model liquid with a cubic vapor**: vle subtracts
-  R·T²·d ln Psat/dT, which is the heat of vaporization of an *ideal* vapor.
-  Ekilib (`TERMOIII.PAS:283-318`) multiplies it by Zᵛ − Zᴸ and adds the
-  departure of the saturated vapor. vle's K-values include φˢᵃᵗ, so its H and
-  K are inconsistent. Heat of vaporization of benzene (RKS): 3 % high at
-  0.9 bar, 9 % at 3.5 bar, 23 % at 9.7 bar. With an ideal vapor the two agree.
-- **Bubble pressure near a critical point**: for CO₂/butane (57.45 % CO₂,
-  k = 0.1357, Tc = 368.3 K) the default 200 iterations are not enough from
-  354 K up, and `bubble_pressure` reports no convergence; 2 000 are enough
-  (78.319 bar at 357.57 K, Ekilib 78.321).
-- **`fit_kij`** counts a bubble point that did not converge as a huge error, so
-  on the full Table 4.11 it settles where the points start to converge
-  (0.1138). The subset with x₁ below 0.2 is not affected.
 - **MHV1/MHV2** use the RKS constants with every EOS (as the VB6 does); with PR
   the excess Gibbs energy given back is about 12 % low.
 - **Van Laar and Margules**: the excess enthalpy assumes Aᵢⱼ ∝ 1/T, γ does not.

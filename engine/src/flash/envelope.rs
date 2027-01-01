@@ -323,7 +323,7 @@ pub fn trace_envelope(
 
     // Correct the seed with P fixed (spec = ln P index n+1).
     let s_idx0 = n + 1;
-    let (mut x, mut roots) = correct(spec, z, x, s_idx0, p_start.ln(), 1e-9, 100)?;
+    let (x, roots) = correct(spec, z, x, s_idx0, p_start.ln(), 1e-9, 100)?;
 
     let mut points = Vec::with_capacity(max_points);
     let record = |x: &DVector<f64>| -> EnvelopePoint {
@@ -341,65 +341,16 @@ pub fn trace_envelope(
     };
     points.push(record(&x));
 
-    // Continuation loop.
-    let mut s_idx = n; // start by stepping ln T (up the bubble branch)
-    let mut ds = 0.05; // step in the specified variable
-    // Direction of travel, carried between steps. The tangent solve below
-    // fixes t[s_idx] = +1, i.e. it always points toward *increasing* the
-    // spec variable; without re-orienting it against the previous direction
-    // the trace reverses whenever the spec switches to a variable that must
-    // now decrease (ln Kᵢ falling through 0 at the critical point is the
-    // common case) and oscillates there forever. That was the behaviour
-    // before v0.17.0: hundreds of points bouncing around the critical point,
-    // the dew branch never reached.
-    let mut prev_dir: Option<DVector<f64>> = None;
+    let mut walk = Walk::new(x, roots);
     let mut p_max = p_start;
     for _ in 1..max_points {
-        // Tangent dX/dS: solve J·t = e_{last} (the spec row derivative).
-        let j = jacobian(spec, z, &x, s_idx, roots)?;
-        let mut rhs = DVector::zeros(n + 2);
-        rhs[n + 1] = 1.0; // ∂g_{n+2}/∂S = −1 → tangent solves J·t = e
-        let mut tangent = match j.lu().solve(&rhs) {
-            Some(t) => t,
-            None => break,
-        };
-        // Keep moving the way we were moving (secant orientation).
-        if let Some(d) = &prev_dir {
-            if tangent.dot(d) < 0.0 {
-                tangent = -tangent;
-            }
-        }
-        // Choose the next spec = the fastest-moving unknown (best-conditioned).
-        let mut best = n; // default ln T
-        let mut best_mag = 0.0;
-        for (idx, item) in tangent.iter().enumerate().take(n + 2) {
-            if item.abs() > best_mag {
-                best_mag = item.abs();
-                best = idx;
-            }
-        }
-        s_idx = best;
-        // Predictor: step the spec variable and move along the tangent.
-        let step_dir = tangent[s_idx].signum();
-        let s_val = x[s_idx] + ds * step_dir;
-        let scale = ds * step_dir / tangent[s_idx];
-        let x_pred = &x + scale * &tangent;
-
-        match correct(spec, z, x_pred, s_idx, s_val, 1e-9, 60) {
-            Ok((x_new, roots_new)) => {
-                // Reject a step that barely moved or blew up.
-                let moved = (&x_new - &x).amax();
-                if !x_new.iter().all(|v| v.is_finite()) || moved < 1e-9 {
-                    break;
-                }
-                prev_dir = Some(&x_new - &x);
-                x = x_new;
-                roots = roots_new;
-                let pt = record(&x);
+        match walk.step(spec, z)? {
+            Step::Stop => break,
+            Step::Retry => {}
+            Step::Moved => {
+                let pt = record(&walk.x);
                 let p_now = pt.p;
                 points.push(pt);
-                // Grow the step when convergence is easy.
-                ds = (ds * 1.1).min(0.15);
                 // Closed the loop: past the cricondenbar and back down the
                 // dew branch to the starting pressure.
                 p_max = p_max.max(p_now);
@@ -407,16 +358,198 @@ pub fn trace_envelope(
                     break;
                 }
             }
-            Err(_) => {
-                // Halve the step and retry from the same (last good) point.
-                ds *= 0.5;
-                if ds < 1e-3 {
-                    break;
-                }
-            }
         }
     }
     Ok(points)
+}
+
+/// The moving state of a continuation along the saturation curve: the last
+/// converged point and everything needed to take the next step from it.
+struct Walk {
+    /// Unknowns `(ln K…, ln T, ln P)` of the last converged point.
+    x: DVector<f64>,
+    /// The cubic roots that point sits on.
+    roots: Roots,
+    /// Index into `x` of the variable the last step prescribed.
+    s_idx: usize,
+    /// Step size in that variable.
+    ds: f64,
+    /// Direction of travel, carried between steps. The tangent solve fixes
+    /// t[s_idx] = +1, i.e. it always points toward *increasing* the spec
+    /// variable; without re-orienting it against the previous direction the
+    /// trace reverses whenever the spec switches to a variable that must now
+    /// decrease (ln Kᵢ falling through 0 at the critical point is the common
+    /// case) and oscillates there forever. That was the behaviour before
+    /// v0.17.0: hundreds of points bouncing around the critical point, the
+    /// dew branch never reached.
+    prev_dir: Option<DVector<f64>>,
+}
+
+/// What one [`Walk::step`] did.
+enum Step {
+    /// `Walk::x` is a new converged point.
+    Moved,
+    /// The corrector failed; the step was halved, `Walk::x` is unchanged.
+    Retry,
+    /// The curve cannot be followed any further.
+    Stop,
+}
+
+impl Walk {
+    /// Start from a converged point, first stepping ln T upward.
+    fn new(x: DVector<f64>, roots: Roots) -> Self {
+        Walk {
+            s_idx: x.len() - 2, // ln T
+            ds: 0.05,
+            prev_dir: None,
+            x,
+            roots,
+        }
+    }
+
+    /// One predictor–corrector step along the curve.
+    fn step(&mut self, spec: &SystemSpec, z: &[f64]) -> Result<Step, FlashError> {
+        let m = self.x.len();
+        // Tangent dX/dS: solve J·t = e_{last} (the spec row derivative).
+        let j = jacobian(spec, z, &self.x, self.s_idx, self.roots)?;
+        let mut rhs = DVector::zeros(m);
+        rhs[m - 1] = 1.0; // ∂g_{n+2}/∂S = −1 → tangent solves J·t = e
+        let Some(mut tangent) = j.lu().solve(&rhs) else {
+            return Ok(Step::Stop);
+        };
+        // Keep moving the way we were moving (secant orientation).
+        if let Some(d) = &self.prev_dir {
+            if tangent.dot(d) < 0.0 {
+                tangent = -tangent;
+            }
+        }
+        // Choose the next spec = the fastest-moving unknown (best-conditioned).
+        let mut best = m - 2; // default ln T
+        let mut best_mag = 0.0;
+        for (idx, item) in tangent.iter().enumerate() {
+            if item.abs() > best_mag {
+                best_mag = item.abs();
+                best = idx;
+            }
+        }
+        self.s_idx = best;
+        // Predictor: step the spec variable and move along the tangent.
+        let step_dir = tangent[best].signum();
+        let s_val = self.x[best] + self.ds * step_dir;
+        let scale = self.ds * step_dir / tangent[best];
+        let x_pred = &self.x + scale * &tangent;
+
+        match correct(spec, z, x_pred, best, s_val, 1e-9, 60) {
+            Ok((x_new, roots_new)) => {
+                // Reject a step that barely moved or blew up.
+                let moved = (&x_new - &self.x).amax();
+                if !x_new.iter().all(|v| v.is_finite()) || moved < 1e-9 {
+                    return Ok(Step::Stop);
+                }
+                self.prev_dir = Some(&x_new - &self.x);
+                self.x = x_new;
+                self.roots = roots_new;
+                // Grow the step when convergence is easy.
+                self.ds = (self.ds * 1.1).min(0.15);
+                Ok(Step::Moved)
+            }
+            Err(_) => {
+                // Halve the step and retry from the same (last good) point.
+                self.ds *= 0.5;
+                Ok(if self.ds < 1e-3 {
+                    Step::Stop
+                } else {
+                    Step::Retry
+                })
+            }
+        }
+    }
+}
+
+/// Steps [`pressure_by_continuation`] may take before it gives up.
+const MAX_WALK: usize = 200;
+
+/// Below this `max |ln Kᵢ|` a point counts as the critical point itself, not
+/// as a saturation point.
+const CRITICAL_LN_K: f64 = 1e-3;
+
+/// Saturation pressure at temperature `t` by following the saturation curve
+/// up from a colder, already solved point — the last resort of
+/// `incipient::solve_pressure` near a critical point, where a solve from
+/// Wilson's guess fails because that guess is far too high.
+///
+/// # Arguments
+/// * `z` — the known phase (liquid for a bubble point, vapor for a dew
+///   point), mole fractions.
+/// * `t` — the temperature wanted, **K**.
+/// * `t_seed`, `p_seed` — a converged point on the same branch at a lower
+///   temperature, **K** and **kPa absolute**.
+/// * `k_seed` — its `Kᵢ = wᵢ/zᵢ` (incipient over known phase: `y/x` for a
+///   bubble point, `x/y` for a dew point).
+///
+/// Returns the pressure in **kPa absolute** and the `Kᵢ = wᵢ/zᵢ` there, or
+/// `None` if the curve reaches the critical point — where every `ln Kᵢ`
+/// changes sign and the branch ends — before it reaches `t`. Where the branch
+/// passes `t` twice (retrograde dew points) the first crossing, at the lower
+/// pressure, is the one returned. φ-φ systems only.
+pub(super) fn pressure_by_continuation(
+    spec: &SystemSpec,
+    z: &[f64],
+    t: f64,
+    t_seed: f64,
+    p_seed: f64,
+    k_seed: &[f64],
+    tol: f64,
+) -> Option<(f64, Vec<f64>)> {
+    let n = z.len();
+    let ln_t = t.ln();
+    let mut x = DVector::zeros(n + 2);
+    for (xi, k) in x.iter_mut().zip(k_seed) {
+        *xi = k.ln();
+    }
+    x[n] = t_seed.ln();
+    x[n + 1] = p_seed.ln();
+    // The component furthest from K = 1 tells the two branches apart: its
+    // ln K keeps its sign up to the critical point and flips there.
+    let lead = (0..n).max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))?;
+    let side = x[lead].signum();
+    let (x, roots) = correct(spec, z, x, n, t_seed.ln(), 1e-9, 60).ok()?;
+    let mut walk = Walk::new(x, roots);
+    for _ in 0..MAX_WALK {
+        let (before, before_roots, before_dir) =
+            (walk.x.clone(), walk.roots, walk.prev_dir.clone());
+        match walk.step(spec, z).ok()? {
+            Step::Stop => return None,
+            Step::Retry => continue,
+            Step::Moved => {}
+        }
+        let (a, b) = (before[n], walk.x[n]);
+        if (a - ln_t) * (b - ln_t) <= 0.0 && a != b {
+            // Crossed `t` between two converged points: interpolate, then
+            // correct with T prescribed.
+            let guess = &before + (&walk.x - &before) * ((ln_t - a) / (b - a));
+            if let Ok((sol, _)) = correct(spec, z, guess, n, ln_t, tol.clamp(1e-11, 1e-9), 60) {
+                if sol[lead] * side > CRITICAL_LN_K {
+                    let k = sol.iter().take(n).map(|v| v.exp()).collect();
+                    return Some((sol[n + 1].exp(), k));
+                }
+            }
+        } else if walk.x[lead] * side > 0.0 {
+            continue;
+        }
+        // The step went over the critical point (or `t` is so close to it
+        // that the corrector slid off the branch). Take it again, shorter,
+        // so that a `t` just below the critical temperature is not missed;
+        // when it cannot get shorter, the branch has ended below `t`.
+        walk.ds *= 0.25;
+        if walk.ds < 1e-3 {
+            return None;
+        }
+        walk.x = before;
+        walk.roots = before_roots;
+        walk.prev_dir = before_dir;
+    }
+    None
 }
 
 #[cfg(test)]

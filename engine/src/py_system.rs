@@ -976,9 +976,9 @@ impl System {
     /// S [kJ/(kmol·K)])`.
     ///
     /// Routed through the SystemSpec-level dispatch (M12.4): a **γ-φ** liquid
-    /// now returns the ideal − condensation + excess assembly instead of
-    /// erroring for lack of a cubic liquid EOS. φ-φ / vapor behavior is
-    /// unchanged.
+    /// returns ideal gas − heat of vaporization + excess, the heat of
+    /// vaporization following from the same Psat, φˢᵃᵗ and Poynting terms as
+    /// the K-values.
     fn enthalpy_entropy(&self, t: f64, p: f64, x: Vec<f64>, phase: &str) -> PyResult<(f64, f64)> {
         check_state(t, p)?;
         self.check_width("x", x.len())?;

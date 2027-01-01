@@ -2311,6 +2311,36 @@ pub fn ln_phi_t2_into(
     })
 }
 
+/// ln φ of a **pure** component along a path `P(T)`, with its first two total
+/// temperature derivatives.
+///
+/// `t` (**K**) and `p` (**kPa absolute**) are second-order duals: seed `t`
+/// with `.derivative()` and let `p` carry `dP/dT` and `d²P/dT²` — for the
+/// saturated vapor, `p = Psat(t)`. The result then holds ln φ (value),
+/// `d ln φ/dT` in **1/K** and `d²ln φ/dT²` in **1/K²** *along the path*, the
+/// pressure term of the chain rule included.
+pub(crate) fn ln_phi_pure_t2(
+    eos: CubicEos,
+    comp: &Component,
+    t: num_dual::Dual2_64,
+    p: num_dual::Dual2_64,
+    phase: PhaseId,
+) -> Result<num_dual::Dual2_64, MixError> {
+    // A pure component is a one-component mixture under the classical rule.
+    let spec = MixtureSpec {
+        eos,
+        rule: MixingRule::Classical,
+        components: std::slice::from_ref(comp),
+        kij: &[],
+        ge: None,
+    };
+    WS_DUAL2.with(|ws| {
+        let mut ws = ws.borrow_mut();
+        ws.ln_phi_at(&spec, t, p, &[1.0], phase)?;
+        Ok(ws.out[0])
+    })
+}
+
 /// ∂ln φ̂ᵢ/∂P at constant T and composition, for every component.
 ///
 /// # Arguments

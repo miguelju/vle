@@ -134,6 +134,24 @@ pub fn ln_phi_pure_virial(comp: &Component, t: f64, p: f64) -> f64 {
     b * p / (1000.0 * R_GAS * t)
 }
 
+/// [`ln_phi_pure_virial`] over any scalar type, so that dual numbers carry its
+/// derivatives (used for the saturated-vapor reference of a γ-φ liquid).
+/// `t` in **K**, `p` in **kPa absolute**; result **dimensionless**.
+///
+/// `D: DualNum<f64>` means "anything that behaves like an `f64`": a plain
+/// number, or one that drags its derivatives along.
+pub(crate) fn ln_phi_pure_virial_generic<D: num_dual::DualNum<f64> + Copy>(
+    comp: &Component,
+    t: D,
+    p: D,
+) -> D {
+    // B·P/(R·T) with B = (R·Tc/Pc)·(B⁰ + ω·B¹) ⇒ (Tc/Pc)·(B⁰ + ω·B¹)·P/T.
+    let tr = t / comp.tc;
+    let b0 = -tr.powf(-1.6) * 0.422 + 0.083;
+    let b1 = -tr.powf(-4.2) * 0.172 + 0.139;
+    (b0 + b1 * comp.omega) * p / t * (comp.tc / comp.pc)
+}
+
 /// Departure enthalpy `H^R/(R·T)`, dimensionless.
 ///
 /// `H^R/RT = (B − T·dB/dT) · P / (R·T)`.

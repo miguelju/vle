@@ -75,48 +75,75 @@ WHERE c1.name = 'methanol' AND c2.name = 'water';
 -- ============================================================================
 
 -- Table 4.11: Experimental VLE data for CO2(1)/n-butane(2) at 357.57 K
--- Source: Da Silva and Báez [4]
+-- Source: Da Silva and Báez [4], as printed in the thesis
+-- (docs/en/research-paper/chapter-4-validation.md §4.7)
 -- Used for kij regression in §4.7 (expected kij = 0.1357 with PR EOS)
--- 10 data points: P (kPa), x1, y1
+-- 14 data points: P (kPa; the table prints bar), x1, y1
+
+-- Releases up to 0.21.0 seeded ten other points under this source name. They
+-- are not in Table 4.11 and their origin is unknown. INSERT OR IGNORE would
+-- leave them in an existing database next to the right ones, so they are
+-- removed first. Only those exact ten are: points a user added stay.
+DELETE FROM experimental_vle
+WHERE source = 'dasilva1989_table411' AND system_name = 'CO2/n-butane'
+  AND temperature = 357.57
+  AND pressure IN (1723.689, 2068.427, 2413.166, 2757.903, 3102.642,
+                   3447.379, 3792.118, 4136.856, 4481.594, 4826.332);
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 1723.689, 0.0451, 0.2880, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 1482.4, 0.02967, 0.21649, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 2068.427, 0.0924, 0.4658, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 1902.9, 0.06228, 0.36217, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 2413.166, 0.1503, 0.5765, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 2351.1, 0.0959, 0.45773, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 2757.903, 0.2165, 0.6564, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 2744.1, 0.1283, 0.51818, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 3102.642, 0.2907, 0.7175, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 3116.4, 0.15673, 0.56447, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 3447.379, 0.3740, 0.7685, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 3640.4, 0.19636, 0.60283, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 3792.118, 0.4686, 0.8115, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 4288.5, 0.25027, 0.64685, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 4136.856, 0.5788, 0.8477, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 4957.3, 0.30421, 0.67849, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 4481.594, 0.7142, 0.8788, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 5639.9, 0.35904, 0.69727, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
-SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 4826.332, 0.9005, 0.9233, 'dasilva1989_table411'
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 6356.9, 0.41871, 0.71069, 'dasilva1989_table411'
+FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
+
+INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 7067.1, 0.49255, 0.7139, 'dasilva1989_table411'
+FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
+
+INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 7542.8, 0.5352, 0.71155, 'dasilva1989_table411'
+FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
+
+INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 7791.0, 0.56473, 0.69855, 'dasilva1989_table411'
+FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
+
+INSERT OR IGNORE INTO experimental_vle (system_name, comp1_id, comp2_id, temperature, pressure, x1, y1, source)
+SELECT 'CO2/n-butane', c1.id, c2.id, 357.57, 7928.9, 0.5745, 0.68927, 'dasilva1989_table411'
 FROM components c1, components c2 WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane';
 
 -- Table 4.12: kij regression result

@@ -323,11 +323,12 @@ pub fn d2_psat_dt2(
 }
 
 /// The temperature derivative of the Clausius–Clapeyron condensation
-/// enthalpy, `d(ΔH_vap)/dT` in **kJ/(kmol·K)** — the per-component piece of a
-/// γ-φ liquid heat capacity (M12.6).
+/// enthalpy, `d(ΔH_vap)/dT` in **kJ/(kmol·K)**, for an **ideal** saturated
+/// vapor (M12.6). `flash::phase_cp` used it until v0.21.0; it now
+/// differentiates the full reference fugacity, which adds the real-vapor and
+/// Poynting terms, and equals this function when both are absent.
 ///
-/// With `ΔH_vap = R T² p′/p` (the form the γ-φ enthalpy ships,
-/// `flash::phase_enthalpy_entropy`),
+/// With `ΔH_vap = R T² p′/p`,
 ///
 /// ```text
 /// d(ΔH_vap)/dT = R [ 2T p′/p + T² (p″ p − p′²)/p² ]

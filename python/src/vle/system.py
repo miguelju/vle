@@ -637,8 +637,9 @@ class System:
         """Molar (H [kJ/kmol], S [kJ/(kmol·K)]) of ``phase`` vs the reference state.
 
         Routed through the SystemSpec-level dispatch (M12.4): a γ-φ (activity)
-        liquid returns the ideal − condensation + excess assembly instead of
-        erroring for lack of a cubic liquid EOS.
+        liquid returns ideal gas − heat of vaporization + excess. The heat of
+        vaporization follows from the same Psat, φˢᵃᵗ and Poynting terms as
+        the K-values, so H, S and K are consistent.
         """
         return self._engine.enthalpy_entropy(_as_temperature(t), _as_pressure(p), list(x), phase)
 
