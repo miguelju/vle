@@ -216,12 +216,67 @@ class TestChapter4SeedArtifact:
         assert kij is not None
         assert kij.kij == pytest.approx(0.1357)
 
-    def test_seed_includes_10_co2_butane_points(self, tmp_db):
+    # Thesis Table 4.11: P [bar], x1, y1.
+    TABLE_4_11 = [
+        (14.824, 0.02967, 0.21649),
+        (19.029, 0.06228, 0.36217),
+        (23.511, 0.0959, 0.45773),
+        (27.441, 0.1283, 0.51818),
+        (31.164, 0.15673, 0.56447),
+        (36.404, 0.19636, 0.60283),
+        (42.885, 0.25027, 0.64685),
+        (49.573, 0.30421, 0.67849),
+        (56.399, 0.35904, 0.69727),
+        (63.569, 0.41871, 0.71069),
+        (70.671, 0.49255, 0.7139),
+        (75.428, 0.5352, 0.71155),
+        (77.91, 0.56473, 0.69855),
+        (79.289, 0.5745, 0.68927),
+    ]
+
+    def _assert_table_4_11(self):
+        pts = get_experimental_vle("CO2/n-butane")  # sorted by x1
+        assert len(pts) == len(self.TABLE_4_11)
+        for got, (p_bar, x1, y1) in zip(pts, self.TABLE_4_11):
+            assert got.pressure == pytest.approx(p_bar * 100.0)  # bar -> kPa
+            assert (got.x1, got.y1) == (x1, y1)
+            assert got.temperature == 357.57
+
+    def test_seed_includes_table_4_11(self, tmp_db):
         from vle.db.seed import seed_chapter4
 
         seed_chapter4()
-        pts = get_experimental_vle("CO2/n-butane")
-        assert len(pts) == 10
-        # Points must be sorted by x1 ascending (per the query).
-        xs = [p.x1 for p in pts]
-        assert xs == sorted(xs)
+        self._assert_table_4_11()
+
+    def test_reseeding_replaces_the_wrong_points_of_old_releases(self, tmp_db):
+        """Releases up to 0.21.0 seeded ten points that are not in the table.
+
+        Seeding again must remove them, and must keep a point the user added.
+        """
+        from vle.db.connection import get_connection
+        from vle.db.seed import seed_chapter4
+
+        seed_chapter4()
+        insert = (
+            "INSERT INTO experimental_vle (system_name, comp1_id, comp2_id, "
+            "temperature, pressure, x1, y1, source) SELECT ?, c1.id, c2.id, "
+            "357.57, ?, ?, ?, ? FROM components c1, components c2 "
+            "WHERE c1.name = 'carbon dioxide' AND c2.name = 'n-butane'"
+        )
+        conn = get_connection()
+        conn.execute("DELETE FROM experimental_vle")
+        for p, x1, y1 in [
+            (1723.689, 0.0451, 0.2880), (2068.427, 0.0924, 0.4658),
+            (2413.166, 0.1503, 0.5765), (2757.903, 0.2165, 0.6564),
+            (3102.642, 0.2907, 0.7175), (3447.379, 0.3740, 0.7685),
+            (3792.118, 0.4686, 0.8115), (4136.856, 0.5788, 0.8477),
+            (4481.594, 0.7142, 0.8788), (4826.332, 0.9005, 0.9233),
+        ]:
+            conn.execute(insert, ("CO2/n-butane", p, x1, y1, "dasilva1989_table411"))
+        conn.execute(insert, ("mine", 1723.689, 0.0451, 0.2880, "my lab"))
+        conn.commit()
+        conn.close()
+
+        seed_chapter4()
+        self._assert_table_4_11()
+        assert len(get_experimental_vle("mine")) == 1

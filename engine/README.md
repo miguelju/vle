@@ -25,7 +25,7 @@ critical point), tangent-plane stability analysis, the mixture critical point by
 Heidemann's method, and kij/Aij regression — all with **exact derivatives**
 (hand-derived analytic for the classical paths, `num-dual` dual-number AD for
 the GE-based mixing rules; finite differences survive only as test oracles).
-448 Rust tests back it (562 across the workspace), and the results are checked against the published
+455 Rust tests back it (569 across the workspace), and the results are checked against the published
 Chapter IV tables of the thesis this engine derives from, not merely against
 themselves.
 
@@ -45,7 +45,7 @@ phases (no three-phase VLLE answer); and `critical_point` can reject a root
 but not certify one. The isothermal flash's Newton finish, listed here as
 missing through `0.19.0`, shipped in `0.20.0`.
 
-**On `main`, not released yet:** three transcription errors inherited from the legacy code are fixed, found by comparing with the original 1989 program. `CubicEos::VdWAda1984` gave saturation pressures 4–19 % low; `VolumeModel::Thomson` (COSTALD) was slightly high close to the critical point (0.3 % at Tr = 0.98); and `MixingRule::IIVDW` gave wrong fugacities when `kij` is not symmetric. Three gaps found the same way are closed. `phase_enthalpy_entropy`, `phase_cp` and `stage_thermo_into` of an activity-model or ideal-solution liquid now include the real-vapor and Poynting terms its K-values use (with a cubic vapor the heat of vaporization of benzene was 3 % high at 0.9 bar and 23 % at 9.7 bar); this costs 0.93 µs instead of 0.33 µs per enthalpy at four components. `bubble_pressure` and `dew_pressure` answer up to the critical point. `fit_kij` no longer stops where those solves used to fail.
+`0.21.1` — a second **correctness release**: three transcription errors inherited from the legacy code are fixed, found by comparing with the original 1989 program. `CubicEos::VdWAda1984` gave saturation pressures 4–19 % low; `VolumeModel::Thomson` (COSTALD) was slightly high close to the critical point (0.3 % at Tr = 0.98); and `MixingRule::IIVDW` gave wrong fugacities when `kij` is not symmetric. Three gaps found the same way are closed. `phase_enthalpy_entropy`, `phase_cp` and `stage_thermo_into` of an activity-model or ideal-solution liquid now include the real-vapor and Poynting terms its K-values use (with a cubic vapor the heat of vaporization of benzene was 3 % high at 0.9 bar and 23 % at 9.7 bar); this costs 0.93 µs instead of 0.33 µs per enthalpy at four components. `bubble_pressure` and `dew_pressure` answer up to the critical point. `fit_kij` no longer stops where those solves used to fail.
 
 `0.21.0` — a **correctness release**: some results change, and incomplete models are now an error. `flash_isothermal` no longer returns "single phase" for azeotropic mixtures that are two-phase (705 wrong answers on 132 000 points of eleven binaries → 0), and it reaches liquid–liquid splits whose phases also have a vapor root; `y` is then the phase with the larger molar volume. `flash_adiabatic` no longer gives such a phase a vapor enthalpy. Cost: `isothermal_liquid_n2` 2.9 → 5.2 µs, `adiabatic_pr_binary` 12.9 → 16.3 µs. Through `0.20.1`, check a surprising single-phase answer with `stability_analysis`.
 

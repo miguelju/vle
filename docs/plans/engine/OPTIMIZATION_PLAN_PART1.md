@@ -1796,7 +1796,7 @@ lower-Gibbs retry or the enthalpy root each fails at least one of them.
 
 ---
 
-## 24. Addendum (unreleased, 2026-12-31): saturation pressures up to the critical point
+## 24. Addendum (v0.21.1, 2026-12-31): saturation pressures up to the critical point
 
 Executed by Claude Code using Claude Opus 5.6.
 
