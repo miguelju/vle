@@ -10,8 +10,10 @@
 //! preferred over the φ-φ (EOS-only) approach for highly non-ideal liquid
 //! mixtures such as water + alcohol, where cubic EOS gives poor liquid predictions.
 //!
-//! Five of the six models are identical in both legacy codebases (VB6
-//! `clsActivityMulticomp.cls` and Pascal `TERMOIII.PAS`). **NRTL** (Renon &
+//! Five of the six models exist in both legacy codebases (VB6
+//! `clsActivityMulticomp.cls` and Pascal `TERMOIII.PAS`) and are identical
+//! there, except that the Pascal Scatchard-Hildebrand adds a Flory-Huggins
+//! term `ln(vᵢ/v) + 1 − vᵢ/v` that neither the VB6 nor this crate has. **NRTL** (Renon &
 //! Prausnitz, 1968) has **no legacy counterpart** — it was added in Milestone 14
 //! for the aqueous-associating / polar mixtures (ammonia–water and the
 //! alcohol–water ladder) a downstream staged-separation (distillation)

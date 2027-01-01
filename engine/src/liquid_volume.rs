@@ -50,7 +50,10 @@ const D: f64 = 0.190_454;
 // Vᵣ⁽δ⁾ rational function in Tr:
 const E: f64 = -0.296_123;
 const F: f64 = 0.386_914;
-const G: f64 = -0.042_527_258;
+// The VB6 has −0.042527258 (a stray "5"), copied here until 0.21.0. The
+// published −0.0427258 is the one that makes the numerator vanish at Tr = 1,
+// where the denominator Tr − 1.00001 has its pole.
+const G: f64 = -0.042_725_8;
 const H: f64 = -0.048_064_5;
 
 /// Saturated-liquid molar volume Vᴸ for one component at temperature `t`.
@@ -110,6 +113,14 @@ mod tests {
             zra: 0.235,
             ..Default::default()
         }
+    }
+
+    /// The Vᵣ⁽δ⁾ numerator must cancel the pole of 1/(Tr − 1.00001) at the
+    /// critical point. This is what tells a mistyped coefficient apart from a
+    /// right one: the VB6 value of G leaves 2·10⁻⁴ here.
+    #[test]
+    fn costald_numerator_vanishes_at_the_critical_point() {
+        assert!((E + F + G + H).abs() < 1e-6, "{}", E + F + G + H);
     }
 
     #[test]
