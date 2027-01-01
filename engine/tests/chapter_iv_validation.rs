@@ -15,15 +15,10 @@
 //! - **§4.7 kij regression** (Tables 4.11–4.12) — CO₂/butane. The
 //!   regression *machinery* is proven exact by the synthetic round-trip
 //!   test in `flash::kij_regression`; here we fit the real Table 4.11 data.
-//!   **Caveat:** at 357.57 K CO₂ is supercritical, so the high-CO₂ points
-//!   sit near the mixture critical point where the multiplicative bubble-
-//!   pressure solver is ill-conditioned (it returns a kij-insensitive
-//!   value). Those points need the phase-envelope continuation solver (§K),
-//!   which is deferred. We therefore fit the **sub-critical subset**
-//!   (x₁ ≲ 0.20), which the bubble solver handles reliably, and check the
-//!   fit lands in the literature neighborhood of k₁₂ ≈ 0.1357 (0.135 –
-//!   0.136 across the sources in Table 4.12). Exact reproduction of the
-//!   full-dataset 0.1357 is tracked as remaining M9 work.
+//!   This test fits the **CO₂-lean subset** (x₁ ≲ 0.20), all that the
+//!   bubble-pressure solver could handle through v0.21.0. The full table,
+//!   up to 10 K below the mixture's critical point, is fitted in
+//!   `kij_regression::tests::full_table_4_11_is_fitted_from_any_bracket`.
 
 use vle_thermo::eos::{CubicEos, LiquidModel, VaporModel};
 use vle_thermo::flash::SystemSpec;
@@ -109,8 +104,7 @@ fn chapter_iv_kij_regression_table_4_11_12() {
     let fit = fit_kij(CubicEos::PR1976, &comps, &data, -0.05, 0.30, 1e-6, 100).unwrap();
     // Thesis Table 4.12 reports k₁₂ ≈ 0.1357 (0.135–0.1359 across sources).
     // On the sub-critical subset the PR fit lands in the same
-    // neighborhood; accept [0.12, 0.20] (the exact 0.1357 needs the full
-    // dataset + a near-critical-robust bubble solver — deferred).
+    // neighborhood; accept [0.12, 0.20] (the full table gives 0.138).
     assert!(
         (0.12..=0.20).contains(&fit.kij),
         "fitted k₁₂ = {} outside the literature neighborhood of ~0.1357",

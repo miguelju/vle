@@ -1140,7 +1140,10 @@ mod tests {
         for i in 0..2 {
             let psat_i = crate::saturation::psat(comps[i].sat_model, &comps[i], t).unwrap();
             let dpsat = crate::saturation::d_psat_dt(comps[i].sat_model, &comps[i], t).unwrap();
-            h_cond += x[i] * R * t * t * dpsat / psat_i;
+            // Poynting (the system has liquid volumes, so K carries it too):
+            // −R·T²·d/dT[v·(P − Psat)/(R·T)] = v·(P − Psat) + v·T·dPsat/dT.
+            let poynting = comps[i].liquid_volume * 1e-3 * (p - psat_i + t * dpsat);
+            h_cond += x[i] * (R * t * t * dpsat / psat_i - poynting);
         }
         let (he, _) = excess_h_s(ActivityModel::VanLaar, &x, &aij, &[], &vl, &[], t);
         let expect = h_ideal - h_cond + he;

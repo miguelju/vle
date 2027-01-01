@@ -64,7 +64,9 @@ pub struct KijFit {
 /// * `max_iter` — Brent iteration cap.
 ///
 /// # Returns
-/// [`KijFit`] with the optimal `k₁₂`, the residual SSE, and the RMSE.
+/// [`KijFit`] with the optimal `k₁₂`, the residual SSE, and the RMSE. Every
+/// data point must have a bubble pressure at the optimum; an RMSE in the 1e5
+/// kPa range means that one has none for any `k₁₂` in the bracket.
 ///
 /// # Errors
 /// [`FlashError::Dimension`] unless there are exactly two components / one
@@ -90,8 +92,12 @@ pub fn fit_kij(
     }
 
     // SSE(k): rebuild the kij matrix, solve each point's bubble pressure,
-    // accumulate squared residuals. A failed point contributes a large
-    // penalty so the optimizer steers away from infeasible k.
+    // accumulate squared residuals. A point with no bubble pressure at this k
+    // (the model says the mixture is supercritical there) costs so much that
+    // the search stays where every measured point exists. That is a real
+    // constraint only if "no answer" means "no bubble point": until v0.21.0
+    // the solver also gave up below the critical point, and on thesis Table
+    // 4.11 the search stopped at 0.1138, where those failures began.
     let sse = |k: f64| -> f64 {
         let kij = vec![vec![0.0, k], vec![k, 0.0]];
         let spec = SystemSpec {
@@ -259,5 +265,48 @@ mod tests {
             ),
             Err(FlashError::Dimension(_))
         ));
+    }
+
+    /// Thesis Table 4.11 in full: CO₂/n-butane at 357.57 K, up to 57 % CO₂,
+    /// about 10 K below the critical point of that mixture. Until v0.21.0 the
+    /// richest points did not converge near k = 0.14, and the fit stopped at 0.1138, where they began to. Table 4.12 reports
+    /// 0.1357–0.1359 from a different (fugacity) objective.
+    #[test]
+    fn full_table_4_11_is_fitted_from_any_bracket() {
+        // (P in bar, x of CO2)
+        let table = [
+            (14.824, 0.02967),
+            (19.029, 0.06228),
+            (23.511, 0.0959),
+            (27.441, 0.1283),
+            (31.164, 0.15673),
+            (36.404, 0.19636),
+            (42.885, 0.25027),
+            (49.573, 0.30421),
+            (56.399, 0.35904),
+            (63.569, 0.41871),
+            (70.671, 0.49255),
+            (75.428, 0.5352),
+            (77.91, 0.56473),
+            (79.289, 0.5745),
+        ];
+        let data: Vec<_> = table
+            .iter()
+            .map(|&(p_bar, x1)| BubblePoint {
+                t: 357.57,
+                x1,
+                p_exp: 100.0 * p_bar,
+            })
+            .collect();
+        let comps = [co2(), n_butane()];
+        for (lo, hi) in [(-0.1, 0.3), (0.0, 0.3), (0.05, 0.2)] {
+            let fit = fit_kij(CubicEos::PR1976, &comps, &data, lo, hi, 1e-6, 100).unwrap();
+            assert!(
+                (fit.kij - 0.138).abs() < 0.003,
+                "[{lo}, {hi}]: k12 = {}",
+                fit.kij
+            );
+            assert!(fit.rmse < 60.0, "[{lo}, {hi}]: rmse = {} kPa", fit.rmse);
+        }
     }
 }

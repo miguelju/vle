@@ -139,10 +139,11 @@ pub(crate) struct SatPoint {
 /// Solve for the saturation **pressure** at fixed `t` (bubble-P or dew-P):
 /// `t` in **K**, the returned `var` in **kPa absolute**.
 ///
-/// Tries [`newton_pressure`] first and falls back to
-/// [`solve_pressure_multiplicative`] whenever Newton declines. Both solve the
-/// same equation, so the fallback changes the cost, never the answer. The
-/// rest of this comment describes the fallback.
+/// Tries [`newton_pressure`] first, then [`continuation_pressure`] (near a
+/// critical point Wilson's guess is too far off for Newton), and last
+/// [`solve_pressure_multiplicative`]. All three solve the same equation, so
+/// the fallbacks change the cost and the reach, not the answer. The rest of
+/// this comment describes the last one.
 ///
 /// Multiplicative outer update — `P ← P·S` (bubble) or `P ← P/S` (dew) —
 /// which drives `S → 1` monotonically, warm-starting the K-values across
@@ -169,12 +170,15 @@ pub(crate) fn solve_pressure(
     tol: f64,
     max_iter: usize,
 ) -> Result<SatPoint, FlashError> {
-    // Newton on ln P first (§17); the multiplicative solver below is the
-    // fallback wherever Newton cannot vouch for an answer.
-    match newton_pressure(spec, t, known, point, tol, max_iter) {
-        Some(sp) => Ok(sp),
-        None => solve_pressure_multiplicative(spec, t, known, point, tol, max_iter),
-    }
+    // Newton on ln P first (§17). Where it cannot vouch for an answer — near
+    // a critical point, mostly — walk up the saturation curve from a colder
+    // temperature (§24), and only then try the multiplicative solver.
+    newton_pressure(spec, t, known, point, tol, max_iter)
+        .or_else(|| continuation_pressure(spec, t, known, point, tol, max_iter))
+        .map_or_else(
+            || solve_pressure_multiplicative(spec, t, known, point, tol, max_iter),
+            Ok,
+        )
 }
 
 /// The pre-Newton saturation-pressure solver: `P ← P·S` with trivial-solution
@@ -293,6 +297,67 @@ fn inverse_pressure(
         (x1, f1, sp1) = (x2, f2, sp2);
     }
     None
+}
+
+/// Saturation pressure at `t` (**K**) by walking up the saturation curve from
+/// a colder point — see [`super::envelope::pressure_by_continuation`].
+///
+/// The starting point is the first temperature below `t`, in steps of 6 %,
+/// where [`newton_pressure`] answers. φ-φ systems with one cubic in both
+/// phases only; `None` if there is no such point, or if the branch ends at
+/// its critical point below `t` — no saturation pressure exists then.
+fn continuation_pressure(
+    spec: &SystemSpec,
+    t: f64,
+    known: &[f64],
+    point: Point,
+    tol: f64,
+    max_iter: usize,
+) -> Option<SatPoint> {
+    match (spec.vapor, spec.liquid) {
+        (VaporModel::Cubic(ev), LiquidModel::Cubic(el)) if ev == el => {}
+        _ => return None,
+    }
+    let mut t_seed = t;
+    let seed = (0..12).find_map(|_| {
+        t_seed *= 0.94;
+        newton_pressure(spec, t_seed, known, point, tol.min(1e-8), max_iter)
+    })?;
+    // The envelope works with K = incipient/known: y/x at a bubble point, and
+    // the reciprocal of the usual K = y/x at a dew point.
+    let flip = |k: &[f64]| -> Vec<f64> {
+        match point {
+            Point::Bubble => k.to_vec(),
+            Point::Dew => k.iter().map(|k| 1.0 / k).collect(),
+        }
+    };
+    let (var, kw) = super::envelope::pressure_by_continuation(
+        spec,
+        known,
+        t,
+        t_seed,
+        seed.var,
+        &flip(&seed.k),
+        tol,
+    )?;
+    let sum: f64 = kw.iter().zip(known).map(|(k, z)| k * z).sum();
+    let incipient: Vec<f64> = kw.iter().zip(known).map(|(k, z)| k * z / sum).collect();
+    // The walk gives each phase its lower-Gibbs root; the K-values put the
+    // liquid on the liquid root and the vapor on the vapor root. The two
+    // differ when the known phase is not stable as specified (a hexane/water
+    // "liquid" that is really a vapor in equilibrium with liquid), and such a
+    // point is not the bubble or dew point asked for.
+    let (x, y) = match point {
+        Point::Bubble => (known, incipient.as_slice()),
+        Point::Dew => (incipient.as_slice(), known),
+    };
+    let k = k_values(spec, t, var, x, y).ok()?;
+    let solves_it = (0..known.len()).all(|i| (k[i] * x[i] - y[i]).abs() < 1e-6);
+    solves_it.then(|| SatPoint {
+        var,
+        k: flip(&kw),
+        incipient,
+    })
 }
 
 /// The `P ← P·S` / `P ← P/S` iteration from a given starting pressure `p0`
@@ -2095,6 +2160,130 @@ mod tests {
                     t_old / pts as f64
                 );
             }
+        }
+    }
+
+    /// CO₂/n-butane (PR, k = 0.1357), the mixture of thesis Table 4.11.
+    fn co2_butane() -> [Component; 2] {
+        let mk = |name: &str, tc, pc, omega| Component {
+            name: name.into(),
+            tc,
+            pc,
+            omega,
+            ..Component::default()
+        };
+        [
+            mk("carbon dioxide", 304.2, 7376.0, 0.225),
+            mk("n-butane", 425.2, 3800.0, 0.193),
+        ]
+    }
+
+    /// Saturation pressures all the way up to the critical point (368.2 K at
+    /// 57.45 % CO₂). From 354 K up the cold solvers failed until v0.21.0. The
+    /// answers are checked against the equations themselves — equal
+    /// fugacities, incipient fractions summing to 1, two distinct phases —
+    /// not against another solver.
+    #[test]
+    fn saturation_pressure_is_solved_up_to_the_critical_point() {
+        let comps = co2_butane();
+        let kij = vec![vec![0.0, 0.1357], vec![0.1357, 0.0]];
+        let spec = pr_spec(&comps, &kij);
+        let z = [0.5745, 0.4255];
+        let tc = crate::flash::critical::critical_point(&spec, &z, 350.0, 200)
+            .unwrap()
+            .tc;
+        assert!((tc - 368.2).abs() < 0.1, "Tc = {tc}");
+        for point in [Point::Bubble, Point::Dew] {
+            // Coarse up to 367 K, then every 0.05 K to 0.1 K below Tc: a
+            // step of the walk that jumps over the critical point loses a
+            // temperature only if that temperature lies inside the jump.
+            let near = (2..25).map(|i| tc - 0.05 * i as f64);
+            for t in [340.0, 350.0, 354.0, 357.57, 360.0, 364.0]
+                .into_iter()
+                .chain(near)
+            {
+                let sp = solve_pressure(&spec, t, &z, point, 1e-8, 200)
+                    .unwrap_or_else(|e| panic!("{point:?} at {t} K: {e}"));
+                let (x, y) = match point {
+                    Point::Bubble => (&z[..], &sp.incipient[..]),
+                    Point::Dew => (&sp.incipient[..], &z[..]),
+                };
+                let k = k_values(&spec, t, sp.var, x, y).unwrap();
+                for i in 0..2 {
+                    assert!(
+                        (k[i] * x[i] - y[i]).abs() < 1e-6,
+                        "{point:?} at {t} K, {} kPa: y[{i}] = {}, Kx = {}",
+                        sp.var,
+                        y[i],
+                        k[i] * x[i]
+                    );
+                }
+                assert!((x[0] - y[0]).abs() > 1e-3, "{point:?} at {t} K is trivial");
+            }
+        }
+    }
+
+    /// Above the critical temperature the liquid of this composition has no
+    /// bubble point; the walk must say so and not return a point of the dew
+    /// branch on the other side of the critical point.
+    #[test]
+    fn no_bubble_pressure_above_the_critical_temperature() {
+        let comps = co2_butane();
+        let kij = vec![vec![0.0, 0.1357], vec![0.1357, 0.0]];
+        let spec = pr_spec(&comps, &kij);
+        for t in [368.5, 370.0, 375.0, 390.0] {
+            let r = solve_pressure(&spec, t, &[0.5745, 0.4255], Point::Bubble, 1e-8, 200);
+            assert!(r.is_err(), "{t} K: {:?}", r.map(|s| s.var));
+        }
+    }
+
+    /// Where Newton answers, the walk gives the same pressure — for a bubble
+    /// and a dew point, and for more than two components.
+    #[test]
+    fn continuation_agrees_with_newton() {
+        let mut comps = co2_butane().to_vec();
+        comps.push(Component {
+            name: "n-heptane".into(),
+            tc: 540.2,
+            pc: 2740.0,
+            omega: 0.350,
+            ..Component::default()
+        });
+        let spec = pr_spec(&comps, &[]);
+        let z = [0.3, 0.3, 0.4];
+        for point in [Point::Bubble, Point::Dew] {
+            for t in [320.0, 360.0, 400.0] {
+                let n = newton_pressure(&spec, t, &z, point, 1e-10, 200).unwrap();
+                let c = continuation_pressure(&spec, t, &z, point, 1e-10, 200).unwrap();
+                assert!(
+                    (n.var / c.var - 1.0).abs() < 1e-7,
+                    "{point:?} {t} K: {} vs {}",
+                    n.var,
+                    c.var
+                );
+                for (a, b) in n.k.iter().zip(&c.k) {
+                    assert!((a / b - 1.0).abs() < 1e-7, "{point:?} {t} K: K {a} vs {b}");
+                }
+            }
+        }
+    }
+
+    /// n-Hexane/water (PR, k = 0.5): at 25 % hexane and 321 K a "liquid" of
+    /// this composition is not stable, and the saturation curve through it is
+    /// the one where a *vapor* of that composition meets hexane-rich liquid.
+    /// The walk finds that curve; it must not be returned as a bubble point.
+    #[test]
+    fn a_swapped_phase_pair_is_not_returned_as_a_bubble_point() {
+        let comps = [
+            comp("n-hexane", 507.6, 3025.0, 0.301),
+            comp("water", 647.1, 22064.0, 0.344),
+        ];
+        let kij = vec![vec![0.0, 0.5], vec![0.5, 0.0]];
+        let spec = pr_spec(&comps, &kij);
+        for t in [306.0, 321.0, 337.0, 352.0, 367.0] {
+            let z = [0.25, 0.75];
+            let r = continuation_pressure(&spec, t, &z, Point::Bubble, 1e-8, 200);
+            assert!(r.is_none(), "{t} K: {:?}", r.map(|s| (s.var, s.incipient)));
         }
     }
 }

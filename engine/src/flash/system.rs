@@ -1225,6 +1225,53 @@ fn k_values_with_derivs_impl(
     }
 }
 
+/// `ln(fᵢᴸ°/P)` of pure liquid `i` at `(t, p)` — the reference fugacity of a
+/// γ-φ liquid — with its first two temperature derivatives at constant P.
+///
+/// ```text
+/// ln(fᵢᴸ°/P) = ln Psatᵢ + ln φᵢˢᵃᵗ + ln POYᵢ − ln P
+/// ```
+///
+/// These are exactly the terms of the γ-φ K-value that do not depend on
+/// composition (see [`ln_k_values_into`]), so an enthalpy, entropy or heat
+/// capacity built from them satisfies Gibbs–Helmholtz against that K-value.
+/// Poynting enters under the same condition as there: when `spec.vl` is set.
+///
+/// One second-order dual pass: `t` is seeded, `Psatᵢ(t)` carries its own
+/// derivatives into φᵢˢᵃᵗ, so the total derivative along the saturation curve
+/// comes out without a hand-written chain rule.
+///
+/// `t` in **K**, `p` in **kPa absolute**. In the result `.re` is
+/// dimensionless, `.v1` is in **1/K** and `.v2` in **1/K²**.
+fn liquid_reference_t2(
+    spec: &SystemSpec,
+    i: usize,
+    t: f64,
+    p: f64,
+) -> Result<num_dual::Dual2_64, FlashError> {
+    use num_dual::{Dual2_64, DualNum};
+    const R: f64 = 8.31451; // kJ/(kmol·K)
+    let comp = &spec.components[i];
+    let td = Dual2_64::from(t).derivative();
+    let psat = crate::saturation::psat_generic(spec.sat_model(i), comp, td)
+        .map_err(|e| FlashError::Thermo(e.to_string()))?;
+    let ln_phi_sat = match spec.vapor {
+        VaporModel::IdealGas => Dual2_64::from(0.0),
+        VaporModel::Virial => crate::virial::ln_phi_pure_virial_generic(comp, td, psat),
+        VaporModel::Cubic(eos) => {
+            crate::mixture::ln_phi_pure_t2(eos, comp, td, psat, PhaseId::Vapor)
+                .map_err(|e| FlashError::Thermo(e.to_string()))?
+        }
+    };
+    let ln_poy = if spec.vl.len() == spec.n() {
+        // vᴸ·(P − Psat)/(R·T); 1e-3 turns cm³/mol into m³/kmol.
+        (Dual2_64::from(p) - psat) / td * (comp.liquid_volume * 1e-3 / R)
+    } else {
+        Dual2_64::from(0.0)
+    };
+    Ok((psat / p).ln() + ln_phi_sat + ln_poy)
+}
+
 // ===========================================================================
 // Packaged phase enthalpy / entropy under the system's model pair (M12.4).
 // ===========================================================================
@@ -1237,13 +1284,25 @@ fn k_values_with_derivs_impl(
 /// - **Vapor / cubic (φ-φ) liquid** → the EOS departure route
 ///   ([`crate::energy::phase_enthalpy_entropy`]).
 /// - **Ideal-gas vapor** → the pure ideal-gas mixture terms.
-/// - **γ-φ liquid** (activity / ideal solution) → ideal-gas enthalpy **minus
-///   the Clausius–Clapeyron condensation enthalpy** `ΔH_vap,ᵢ = R·T²·
-///   (dPsatᵢ/dT)/Psatᵢ` per component, **plus** the excess Hᴱ/Sᴱ. This is the
-///   Ref (4) `TERMOIII.PAS:283/294` path Phase 14 deferred —
-///   `// Ref (4): Da Silva & Báez (1989), legacy/pascal/TERMOIII.PAS`. The
-///   entropy assembles in parallel, with each component condensing at its own
-///   saturation pressure: `ΔS_vap,ᵢ = ΔH_vap,ᵢ/T + R·ln(Psatᵢ/P)`.
+/// - **γ-φ liquid** (activity / ideal solution) → ideal gas **minus the
+///   enthalpy of vaporization** of each component **plus** the excess Hᴱ/Sᴱ.
+///   With `gᵢ = ln(Psatᵢ·φᵢˢᵃᵗ·POYᵢ/P)`, the reference fugacity the K-values
+///   use, Gibbs–Helmholtz gives
+///
+///   ```text
+///   Hᵢᴸ = Hᵢ° − R·T²·gᵢ′          Sᵢᴸ = Sᵢ° − R·(gᵢ + T·gᵢ′)
+///   ```
+///
+///   For an ideal vapor and no Poynting term that is Clausius–Clapeyron,
+///   `R·T²·dln Psat/dT`. For a real vapor it is the legacy route — that term
+///   times `Zᵛ − Zᴸ`, plus the departure of the saturated vapor
+///   (`// Ref (4): Da Silva & Báez (1989), legacy/pascal/TERMOIII.PAS:283`) —
+///   except that Zᴸ comes from the liquid volume, and is neglected, as in the
+///   K-values, when the system has none (`spec.vl` empty).
+///
+///   Until v0.21.0 the φˢᵃᵗ and Poynting terms were missing here while the
+///   K-values had them: the heat of vaporization of benzene (RKS vapor) was
+///   3 % high at 0.9 bar and 23 % high at 9.7 bar.
 ///
 /// Returns `(H [kJ/kmol], S [kJ/(kmol·K)])`.
 #[allow(clippy::too_many_arguments)]
@@ -1317,23 +1376,15 @@ pub fn phase_enthalpy_entropy(
             // Ideal-gas mixture baseline (each component as an ideal gas).
             let h_ideal = ideal_enthalpy_mix(spec.components, comp, t, t_ref, h_ref);
             let s_ideal = ideal_entropy_mix(spec.components, comp, t, p, t_ref, p_ref, s_ref);
-            // Condensation (Clausius–Clapeyron, Ref (4) TERMOIII.PAS:283/294):
-            // ΔH_vap,ᵢ = R·T²·dln(Psatᵢ)/dT; the liquid sits ΔH_vap below the gas.
+            // From the ideal gas at (T, P) to the pure liquid at (T, P), by
+            // Gibbs–Helmholtz on gᵢ = ln(fᵢᴸ°/P): ΔH = −R·T²·g′ and
+            // ΔS = −R·(g + T·g′).
             let mut h_cond = 0.0;
             let mut s_cond = 0.0;
             for (i, &z_i) in comp.iter().enumerate() {
-                let c = &spec.components[i];
-                let psat_i =
-                    psat(spec.sat_model(i), c, t).map_err(|e| FlashError::Thermo(e.to_string()))?;
-                let dpsat_dt = crate::saturation::d_psat_dt(spec.sat_model(i), c, t)
-                    .map_err(|e| FlashError::Thermo(e.to_string()))?;
-                let dh_vap = R * t * t * dpsat_dt / psat_i;
-                h_cond += z_i * dh_vap;
-                // ΔS_vap = ΔH_vap/T holds at the component's own Psat, so the
-                // ideal gas is first taken from P to Psatᵢ: −R·ln(Psatᵢ/P).
-                // That cancels the −R·ln P of `s_ideal`: the entropy of this
-                // incompressible-liquid model does not depend on P.
-                s_cond += z_i * (dh_vap / t + R * (psat_i / p).ln());
+                let g = liquid_reference_t2(spec, i, t, p)?;
+                h_cond += z_i * R * t * t * g.v1;
+                s_cond += z_i * R * (g.re + t * g.v1);
             }
             // Excess (0 for the ideal solution).
             let (he, se) = match spec.liquid {
@@ -1510,12 +1561,11 @@ pub fn stage_thermo_into(
 /// - **Cubic (φ-φ) phase** → [`crate::energy::phase_cp`] (ideal-gas mixture
 ///   Cp + the residual Cp from a second-order dual through the EOS).
 /// - **Ideal-gas vapor** → `Σᵢ yᵢ Cp°ᵢ(T)`.
-/// - **γ-φ liquid** (activity / ideal solution) → the derivative of the
-///   shipped `H_L = H_ig − Σxᵢ ΔH_vap,ᵢ + Hᴱ`:
-///   `Σxᵢ Cp°ᵢ − Σxᵢ d(ΔH_vap,ᵢ)/dT + Cpᴱ`, with the condensation term from
-///   [`crate::saturation::condensation_cp`] (one second-order dual through the
-///   saturation correlation) and `Cpᴱ` from [`crate::activity::excess_cp`]
-///   (each model's own Hᴱ convention differentiated — see there).
+/// - **γ-φ liquid** (activity / ideal solution) → the derivative of that
+///   function's `H_L`: `Σxᵢ Cp°ᵢ − Σxᵢ R·(2·T·gᵢ′ + T²·gᵢ″) + Cpᴱ`, with
+///   `gᵢ` the reference fugacity of pure liquid i (one second-order dual pass
+///   per component) and `Cpᴱ` from [`crate::activity::excess_cp`] (each
+///   model's own Hᴱ convention differentiated — see there).
 /// - Virial vapor and the Chao–Seader-family liquids → `Unsupported`, as for
 ///   the enthalpy.
 ///
@@ -1529,7 +1579,6 @@ pub fn phase_cp(
 ) -> Result<f64, FlashError> {
     use crate::activity::excess_cp;
     use crate::energy::{ideal_cp, phase_cp as eos_cp};
-    use crate::saturation::condensation_cp;
 
     spec.check_activity()?;
     let n = spec.n();
@@ -1569,12 +1618,12 @@ pub fn phase_cp(
         },
         PhaseId::Liquid => match spec.liquid {
             LiquidModel::Activity(_) | LiquidModel::IdealSolution => {
-                // −Σxᵢ d(ΔH_vap,ᵢ)/dT — the liquid sits ΔH_vap below the gas.
+                // d/dT of the R·T²·gᵢ′ that `phase_enthalpy_entropy` subtracts.
+                const R: f64 = 8.31451; // kJ/(kmol·K)
                 let mut cp_cond = 0.0;
                 for (i, &z_i) in comp.iter().enumerate() {
-                    cp_cond += z_i
-                        * condensation_cp(spec.sat_model(i), &spec.components[i], t)
-                            .map_err(|e| FlashError::Thermo(e.to_string()))?;
+                    let g = liquid_reference_t2(spec, i, t, p)?;
+                    cp_cond += z_i * R * (2.0 * t * g.v1 + t * t * g.v2);
                 }
                 let cp_e = match spec.liquid {
                     LiquidModel::Activity(model) => {
@@ -2576,6 +2625,130 @@ mod tests {
             let p_only = k_values_with_p_derivs(&spec, 380.0, 600.0, &x, &y).unwrap();
             assert_eq!(full.k, p_only.k);
             assert_eq!(full.d_ln_k_d_p, p_only.d_ln_k_d_p);
+        }
+    }
+
+    /// H and S of a γ-φ liquid must come from the same Gibbs energy as the
+    /// K-values. At equal compositions (`y = x`) two exact identities say so,
+    /// with no reference to how H and S are computed:
+    ///
+    /// ```text
+    /// G^V − G^L             = −R·T·Σ xᵢ·ln Kᵢ
+    /// H^V − H^L             =  R·T²·Σ xᵢ·∂ln Kᵢ/∂T
+    /// ```
+    ///
+    /// Until v0.21.0 both failed for a cubic vapor, because φˢᵃᵗ was in K and
+    /// not in H or S. Cp is checked as the slope of H.
+    #[test]
+    fn gamma_phi_liquid_h_s_cp_are_consistent_with_the_k_values() {
+        const R: f64 = 8.31451;
+        let mut comps = [n_butane(), n_heptane()];
+        comps[0].liquid_volume = 96.5;
+        comps[1].liquid_volume = 147.5;
+        let vl = [96.5, 147.5];
+        // Wilson: its Hᴱ is the exact temperature derivative of its ln γ.
+        let aij = vec![vec![0.0, 400.0], vec![900.0, 0.0]];
+        let x = [0.4, 0.6];
+        let cases = [
+            (VaporModel::IdealGas, LiquidModel::IdealSolution, &[][..]),
+            (VaporModel::IdealGas, LiquidModel::IdealSolution, &vl[..]),
+            (
+                VaporModel::Cubic(CubicEos::PR1976),
+                LiquidModel::IdealSolution,
+                &[][..],
+            ),
+            (
+                VaporModel::Cubic(CubicEos::RKS1972),
+                LiquidModel::Activity(ActivityModel::Wilson),
+                &vl[..],
+            ),
+        ];
+        for (vapor, liquid, vl) in cases {
+            let spec = SystemSpec {
+                components: &comps,
+                vapor,
+                liquid,
+                mixing_rule: MixingRule::Classical,
+                kij: &[],
+                aij: &aij,
+                alpha: &[],
+                vl,
+                delta: &[],
+                sat_models: &[],
+                ge_model: None,
+            };
+            for (t, p) in [(300.0, 80.0), (360.0, 400.0), (400.0, 900.0)] {
+                let hs = |t: f64, phase| {
+                    phase_enthalpy_entropy(&spec, t, p, &x, phase, 298.15, 101.325, &[], &[])
+                        .unwrap()
+                };
+                let (hl, sl) = hs(t, PhaseId::Liquid);
+                let (hv, sv) = hs(t, PhaseId::Vapor);
+                let d = k_values_with_t_derivs(&spec, t, p, &x, &x).unwrap();
+                let sum_ln_k: f64 = d.k.iter().zip(&x).map(|(k, x)| x * k.ln()).sum();
+                let sum_dt: f64 = d.d_ln_k_d_t.iter().zip(&x).map(|(d, x)| x * d).sum();
+                let dg = (hv - t * sv) - (hl - t * sl);
+                assert!(
+                    (dg + R * t * sum_ln_k).abs() < 1e-6 * (R * t),
+                    "{vapor:?}/{liquid:?} {t} K: ΔG = {dg}, from K {}",
+                    -R * t * sum_ln_k
+                );
+                assert!(
+                    (hv - hl - R * t * t * sum_dt).abs() < 1e-8 * (hv - hl),
+                    "{vapor:?}/{liquid:?} {t} K: ΔH = {}, from K {}",
+                    hv - hl,
+                    R * t * t * sum_dt
+                );
+                let dt = 1e-3;
+                let cp_fd =
+                    (hs(t + dt, PhaseId::Liquid).0 - hs(t - dt, PhaseId::Liquid).0) / (2.0 * dt);
+                let cp = phase_cp(&spec, t, p, &x, PhaseId::Liquid).unwrap();
+                assert!(
+                    (cp - cp_fd).abs() < 1e-5 * cp.abs().max(1.0),
+                    "{vapor:?}/{liquid:?} {t} K: Cp = {cp}, slope of H {cp_fd}"
+                );
+            }
+        }
+    }
+
+    /// The virial vapor has no mixture enthalpy, but it is the reference of
+    /// the liquid's φˢᵃᵗ: the liquid's H must be the temperature derivative of
+    /// its own Gibbs energy, which the K-values give.
+    #[test]
+    fn gamma_phi_liquid_enthalpy_with_a_virial_vapor_is_gibbs_helmholtz() {
+        const R: f64 = 8.31451;
+        let comps = [n_butane(), n_heptane()];
+        let spec = SystemSpec {
+            components: &comps,
+            vapor: VaporModel::Virial,
+            liquid: LiquidModel::IdealSolution,
+            mixing_rule: MixingRule::Classical,
+            kij: &[],
+            aij: &[],
+            alpha: &[],
+            vl: &[],
+            delta: &[],
+            sat_models: &[],
+            ge_model: None,
+        };
+        let (t, p) = (340.0, 300.0);
+        for i in 0..2 {
+            let mut x = [0.0, 0.0];
+            x[i] = 1.0;
+            // ln(f^L/P) = ln Psat + ln φˢᵃᵗ − ln P, from the scalar functions.
+            let g = |t: f64| {
+                let ps = psat(spec.sat_model(i), &comps[i], t).unwrap();
+                (ps / p).ln() + ln_phi_pure_virial(&comps[i], t, ps)
+            };
+            let dt = 1e-3;
+            let dg = (g(t + dt) - g(t - dt)) / (2.0 * dt);
+            let (h, _) =
+                phase_enthalpy_entropy(&spec, t, p, &x, PhaseId::Liquid, t, p, &[], &[]).unwrap();
+            assert!(
+                (h + R * t * t * dg).abs() < 1e-6 * h.abs(),
+                "component {i}: H = {h}, from ln f {}",
+                -R * t * t * dg
+            );
         }
     }
 }

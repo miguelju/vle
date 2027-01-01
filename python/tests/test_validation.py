@@ -66,10 +66,9 @@ def test_kij_regression_table_4_12():
     """Fit k₁₂ for CO₂/n-butane against Table 4.11 P-x bubble data.
 
     Thesis Table 4.12: k₁₂ ≈ 0.1357. The fitted value must land in the
-    literature neighborhood (0.12–0.20 — exact 0.1357 needs the full dataset
-    plus a near-critical-robust bubble solver, tracked in the engine's
-    ``chapter_iv_validation.rs`` module caveat). Uses the same sub-critical
-    subset (x₁ ≲ 0.20) as the engine test.
+    literature neighborhood (0.12–0.20). Uses the same CO₂-lean subset
+    (x₁ ≲ 0.20) as the engine test; the full table is fitted in
+    ``test_ekilib_comparison.py``.
     """
     co2 = components_of("carbon dioxide")
     nc4 = components_of("n-butane")

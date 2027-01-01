@@ -1796,6 +1796,76 @@ lower-Gibbs retry or the enthalpy root each fails at least one of them.
 
 ---
 
+## 24. Addendum (unreleased, 2026-12-31): saturation pressures up to the critical point
+
+Executed by Claude Code using Claude Opus 5.6.
+
+### 24.1 The defect
+
+For CO₂/n-butane (57.45 % CO₂, PR, k = 0.1357, Tc = 368.2 K) `bubble_pressure`
+returned `NoConvergence` from about 357 K up, although the bubble point
+exists. Found by comparison with the 1989 program, which answers there
+(`PASCAL_VB6_COMPARISON.md` §11). All three solvers failed for one reason:
+they start from Wilson's pressure, which near the critical point is 50–80 % too
+high (11 800 kPa against 7 788 at 357.57 K). Newton leaves the two-root region,
+`P ← P·S` contracts too slowly for 200 iterations, and the inversion of the
+saturation temperature finds no first point.
+
+### 24.2 The fix
+
+`incipient::continuation_pressure`, tried after Newton and before `P ← P·S`:
+step down in T by 6 % until Newton answers, then follow the saturation curve up
+with the predictor–corrector of `trace_envelope` (§15; its loop is now the
+struct `Walk`, shared by both) until it crosses T, and correct there with T
+prescribed. Two checks are load-bearing:
+
+- **The branch.** The lead component's ln K must keep its sign. It flips at the
+  critical point; without the check, temperatures above Tc return a dew
+  pressure as a bubble pressure. A step that jumps over the critical point is
+  retaken four times shorter, so answers reach to 0.1 K below Tc.
+- **The roots.** The walk uses the lower-Gibbs root of each phase. The answer
+  must also satisfy the K-values on the liquid and vapor roots. Five
+  hexane/water points failed this: the "liquid" given was in fact the vapor.
+
+### 24.3 Measured
+
+Sweep of nine mixtures (C1/C2, C1/C4, C1/C10, CO₂/C3, CO₂/C4, CO₂/C2, C1/H₂S,
+hexane/water, a five-component gas), 19 compositions × 30 temperatures ×
+bubble and dew. Of the points Newton declines:
+
+| | points |
+|---|---|
+| old and new agree (1e-5) | 91 |
+| old and new differ | 0 |
+| only the old solver answers | 0 |
+| only the continuation answers | 435 |
+| neither (mostly above the critical temperature) | 2 773 |
+
+Time on those points, all nine mixtures: 1.3 s with the continuation, 5.1 s
+with the old fallback. One near-critical point: about 50 µs (0.3 ms within
+1 K of Tc), against 2.5 ms for the old failure. A point with no answer now
+costs both. The `*_pressure_n*` benchmarks, where Newton answers, are within
+2 %.
+
+### 24.4 `fit_kij`
+
+Each bubble point that failed cost 1e12 kPa², so on the full Table 4.11 the
+search stopped at k = 0.1138, where the failures began. With every point
+solved it gives 0.1347 (Ekilib's constants) from any bracket. **Rejected:** a
+softer penalty, `p_exp²` per missing point. It changes nothing: a point that
+exists only for k ≤ 0.09 still holds the fit there, because any penalty worse
+than a poor fit is a constraint. That constraint is right when the measured
+point exists.
+
+Tests: `incipient::tests::{saturation_pressure_is_solved_up_to_the_critical_point,
+no_bubble_pressure_above_the_critical_temperature, continuation_agrees_with_newton,
+a_swapped_phase_pair_is_not_returned_as_a_bubble_point}`,
+`kij_regression::tests::full_table_4_11_is_fitted_from_any_bracket`. Removing
+the continuation, the branch check, the root check or the shorter step each
+fails at least one of them.
+
+---
+
 ## References
 
 - [`optimizations_audit.md`](optimizations_audit.md) — the external audit this responds to

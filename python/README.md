@@ -47,7 +47,7 @@ and a vectorized numpy **batch API** that releases the GIL (a 200 000-point
 isothermal flash sweep runs in ~60 ms). kij/Aij parameter regression is available
 as the lower-level `vle._engine.fit_kij_py` / `fit_aij_py`. The bundled component database (25
 compounds with ideal-gas Cp°/R coefficients), IAPWS-IF97 steam tables, CLI and
-units layer round it out. 607 Python tests and 562 Rust tests back it, and the
+units layer round it out. 611 Python tests and 569 Rust tests back it, and the
 numbers are checked against the published Chapter IV tables of the thesis this
 engine derives from — 21 executable notebooks reproduce them.
 
@@ -56,7 +56,7 @@ Python surface has been stable across the last several releases, and the
 underlying Rust crate still reserves the right to change shape before 1.0. The
 numerical core is settled.
 
-**On `main`, not released yet:** three transcription errors inherited from the legacy code are fixed, found by comparing with the original 1989 program. The van der Waals-Adachi EOS (`VdWAda1984`) gave saturation pressures 4–19 % low; the COSTALD liquid volume (`VolumeModel.Thomson`) was slightly high close to the critical point (0.3 % at Tr = 0.98); and `mixing_rule="2vdw"` gave wrong fugacities when `kij` is not symmetric.
+**On `main`, not released yet:** three transcription errors inherited from the legacy code are fixed, found by comparing with the original 1989 program. The van der Waals-Adachi EOS (`VdWAda1984`) gave saturation pressures 4–19 % low; the COSTALD liquid volume (`VolumeModel.Thomson`) was slightly high close to the critical point (0.3 % at Tr = 0.98); and `mixing_rule="2vdw"` gave wrong fugacities when `kij` is not symmetric. Three gaps found the same way are closed. `enthalpy_entropy`, `phase_cp` and `stage_thermo` of an activity-model or ideal-solution liquid now include the real-vapor and Poynting terms its K-values use; with a cubic vapor the heat of vaporization had been too high (benzene: 3 % at 0.9 bar, 23 % at 9.7 bar). `bubble_pressure` and `dew_pressure` now answer up to the critical point. The k₁₂ fit no longer stops where those solves used to fail.
 
 `0.21.0` is a **correctness release**: some results change, and some systems that used to build now raise. `flash_pt` no longer returns "single phase" for azeotropic mixtures that are two-phase (ethane/CO₂ 50/50 failed at most of its two-phase points; 705 wrong answers on a 132 000-point sweep of eleven binaries, now 0), and it finds cold liquid–liquid splits such as CO₂/n-butane. In a liquid–liquid result `y` is the phase with the larger molar volume and `beta` its mole fraction. Cost: a two-component liquid flash near the bubble point takes 5.2 µs instead of 2.9 µs, the benchmarked adiabatic flash 16.3 µs instead of 12.9 µs. Through `0.20.1`, check a surprising single-phase answer with `System.stability`.
 

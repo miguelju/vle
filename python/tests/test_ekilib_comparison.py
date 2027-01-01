@@ -125,6 +125,22 @@ def test_enthalpy_entropy_and_z(eos, vapor, liquid):
         assert entropy - R * math.log(2) == pytest.approx(s_ek, abs=3e-3)
 
 
+@pytest.mark.parametrize("model, h_ek", [("van_laar", -35615.3), ("margules", -35592.9)])
+def test_activity_liquid_enthalpy_with_a_cubic_vapor(model, h_ek):
+    """H and S of a gamma-phi liquid whose vapor is RKS, at 350 K and 2 bar.
+
+    Both programs take the liquid from the saturated *real* vapor. Ekilib gets
+    the liquid volume from the EOS and vle from the component record, worth
+    18 kJ/kmol of 35 600. Until v0.21.0 vle used the heat of vaporization of an
+    ideal vapor. S: -99.7 in Ekilib, without the ideal mixing term R ln 2.
+    """
+    s = system(MEOH_W, liquid_model="activity", activity=model,
+               aij=[[0, 0.5853], [0.3458, 0]], vapor_eos="rks")
+    h, entropy = s.enthalpy_entropy(350.0, 200.0, [0.5, 0.5], "liquid")
+    assert h == pytest.approx(h_ek, abs=25)
+    assert entropy - R * math.log(2) == pytest.approx(-99.7, abs=0.1)
+
+
 # Paper Table 4.11: P [bar], x1, y1.
 CO2_BUTANE = [
     (14.824, 0.02967, 0.21649), (19.029, 0.06228, 0.36217), (23.511, 0.0959, 0.45773),
@@ -159,3 +175,27 @@ def test_kij_of_table_4_12_with_ekilibs_objective(t, kij):
     grid = np.arange(0.130, 0.1415, 5e-5)
     best = grid[np.argmin([mismatch(k) for k in grid])]
     assert best == pytest.approx(kij, abs=1e-4)
+
+
+def test_bubble_pressure_10_k_below_the_critical_point():
+    """Default tolerances; vle found no answer here until v0.21.0."""
+    comps = [component("carbon dioxide"), component("butane")]
+    r = vle.System(comps, eos="pr", kij=0.1357).bubble_pressure([0.5745, 0.4255], 357.57)
+    assert r.value / 100 == pytest.approx(78.321, rel=1e-4)
+
+
+def test_fit_kij_on_the_whole_of_table_4_11():
+    """The bubble-pressure objective of ``fit_kij`` on all 14 points.
+
+    0.1347 at the paper's temperature, close to the 0.1359 of Ekilib's fugacity
+    objective. Until v0.21.0 the richest points did not converge and the fit
+    answered 0.1138.
+    """
+    c = [component("carbon dioxide"), component("butane")]
+    kij, _, rmse = vle._engine.fit_kij_py(
+        CubicEos.PR1976, [k.tc for k in c], [k.pc for k in c], [k.omega for k in c],
+        [list(k.psat_coeffs) for k in c],
+        [(357.57, x1, 100 * p_bar) for p_bar, x1, _ in CO2_BUTANE],
+    )
+    assert kij == pytest.approx(0.1347, abs=1e-3)
+    assert rmse < 45  # kPa, on pressures of 1500 to 7900
