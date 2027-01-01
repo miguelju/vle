@@ -834,33 +834,36 @@ fn mixture_params_with<D: DualNum<f64> + Copy>(
         // IIVDW: composition-dependent kij, km(i,j) = kij·xᵢ + kji·xⱼ
         // (VB6 clsQbicsMulticomp.cls:478-517). Because Aᵢⱼ now depends on
         // x, Āᵢ picks up extra terms; derived from Āᵢ = 2A + ∂A/∂xᵢ −
-        // Σₖ xₖ·∂A/∂xₖ (Euler / projective identity):
-        //   ∂A/∂xᵢ  = 2Σⱼ xⱼ√(AᵢAⱼ)(1−kmᵢⱼ) − xᵢΣⱼ xⱼ√(AᵢAⱼ)(kᵢⱼ+kⱼᵢ)
-        //   Σₖxₖ∂A/∂xₖ = 2A − Σₖⱼ xₖ²xⱼ√(AₖAⱼ)(kₖⱼ+kⱼₖ)
-        //   ⇒ Āᵢ = ∂A/∂xᵢ + Σₖⱼ xₖ²xⱼ√(AₖAⱼ)(kₖⱼ+kⱼₖ)
+        // Σₖ xₖ·∂A/∂xₖ (Euler / projective identity). The k-part of A is
+        // Σₖⱼ xₖxⱼ√(AₖAⱼ)(kₖⱼxₖ + kⱼₖxⱼ) = 2Σₖⱼ xₖ²xⱼ√(AₖAⱼ)·kₖⱼ, so
+        //   ∂A/∂xᵢ  = 2Σⱼ xⱼ√(AᵢAⱼ)(1−kmᵢⱼ) − 2xᵢΣⱼ xⱼ√(AᵢAⱼ)·kᵢⱼ
+        //   Σₖxₖ∂A/∂xₖ = 2A − 2Σₖⱼ xₖ²xⱼ√(AₖAⱼ)·kₖⱼ
+        //   ⇒ Āᵢ = ∂A/∂xᵢ + 2Σₖⱼ xₖ²xⱼ√(AₖAⱼ)·kₖⱼ
+        // xₖ²xⱼ is not symmetric in (k, j), so kₖⱼ must NOT be replaced by
+        // the mean of kₖⱼ and kⱼₖ. The VB6 does the equivalent for a binary,
+        // and so did this crate until 0.21.0: right only when k₁₂ = k₂₁,
+        // up to 6 % off in φ̂ for CO₂/n-butane with k = 0.12 / 0.05.
         MixingRule::IIVDW => {
             let sq = &pure.sqrt_a;
             let sqrt_aa = |i: usize, j: usize| -> D { sq[i] * sq[j] };
             let mut a = D::from(0.0);
             let a_bar = &mut out.a_bar;
-            // sum3 = Σₖⱼ xₖ²xⱼ√(AₖAⱼ)(kₖⱼ + kⱼₖ)
+            // sum3 = 2Σₖⱼ xₖ²xⱼ√(AₖAⱼ)·kₖⱼ
             let mut sum3 = D::from(0.0);
             for k in 0..n {
                 let mut inner = D::from(0.0);
                 for j in 0..n {
-                    inner +=
-                        x[j] * (sqrt_aa(k, j) * (kij_at(spec.kij, k, j) + kij_at(spec.kij, j, k)));
+                    inner += x[j] * (sqrt_aa(k, j) * (2.0 * kij_at(spec.kij, k, j)));
                 }
                 sum3 += x[k] * x[k] * inner;
             }
             for i in 0..n {
                 let mut row = D::from(0.0); // Σⱼ xⱼ√(AᵢAⱼ)(1−kmᵢⱼ)
-                let mut row_k = D::from(0.0); // Σⱼ xⱼ√(AᵢAⱼ)(kᵢⱼ+kⱼᵢ)
+                let mut row_k = D::from(0.0); // 2Σⱼ xⱼ√(AᵢAⱼ)·kᵢⱼ
                 for j in 0..n {
                     let km = x[i] * kij_at(spec.kij, i, j) + x[j] * kij_at(spec.kij, j, i);
                     row += x[j] * sqrt_aa(i, j) * (-km + 1.0);
-                    row_k +=
-                        x[j] * (sqrt_aa(i, j) * (kij_at(spec.kij, i, j) + kij_at(spec.kij, j, i)));
+                    row_k += x[j] * (sqrt_aa(i, j) * (2.0 * kij_at(spec.kij, i, j)));
                 }
                 a += x[i] * row;
                 a_bar[i] = row * 2.0 - x[i] * row_k + sum3;
@@ -2864,6 +2867,35 @@ mod tests {
                 analytic[0][1],
                 analytic[1][0]
             );
+        }
+    }
+
+    /// ∂ln φ̂ᵢ/∂nⱼ must be symmetric, because both sides are the same second
+    /// derivative of G. A finite-difference check of the Jacobian cannot see a
+    /// wrong ln φ̂ (it differentiates the same wrong function); this can. An
+    /// IIVDW matrix with k₁₂ ≠ k₂₁ failed it until 0.21.0.
+    #[test]
+    fn iivdw_with_asymmetric_kij_is_thermodynamically_consistent() {
+        let fx = Fixture::pr_classical();
+        let kij = vec![vec![0.0, 0.12], vec![0.05, 0.0]];
+        let spec = MixtureSpec {
+            kij: &kij,
+            ..fx.spec(MixingRule::IIVDW)
+        };
+        for phase in [PhaseId::Vapor, PhaseId::Liquid] {
+            let x = [0.35, 0.65];
+            let g = d_ln_phi_d_n(&spec, 350.0, 2000.0, &x, phase).unwrap();
+            assert!(
+                (g[0][1] - g[1][0]).abs() < 1e-9 * g[0][1].abs().max(1.0),
+                "{phase:?}: {} vs {}",
+                g[0][1],
+                g[1][0]
+            );
+            // Gibbs-Duhem: Σᵢ xᵢ·∂ln φ̂ᵢ/∂nⱼ = 0 for every j.
+            for j in 0..2 {
+                let sum = x[0] * g[0][j] + x[1] * g[1][j];
+                assert!(sum.abs() < 1e-9, "{phase:?} j={j}: {sum:e}");
+            }
         }
     }
 

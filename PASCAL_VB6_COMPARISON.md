@@ -58,12 +58,12 @@
 
 ## 2. Activity Coefficient Models
 
-### Common (present in BOTH) -- ALL IDENTICAL
+### Common (present in BOTH) -- identical except Scatchard-Hildebrand
 
 | Model | Pascal (TERMOIII) | VB6 (clsActivityMulticomp) | Status |
 |-------|-------------------|---------------------------|--------|
 | **Ideal Solution** | `SolucionIdeal` | `Ideal` | **Identical** (gamma=1) |
-| **Scatchard-Hildebrand** | `ScatchardH` | `ScatchardHildebrand` | **Identical** (uses delta, vl) |
+| **Scatchard-Hildebrand** | `ScatchardH` | `ScatchardHildebrand` | **Different**: the Pascal adds the Flory-Huggins term `ln(vᵢ/v) + 1 − vᵢ/v`; the VB6, the thesis (Table 2.3) and vle do not (§11) |
 | **Margules** | `Margules` | `Margules` | **Identical** (binary-only, Aij) |
 | **Van Laar** | `VanLaar` | `VanLaar` | **Identical** (Aij) |
 | **Wilson** | `Wilson` | `Wilson` | **Identical** (temp-dependent Aij, vl) |
@@ -220,7 +220,7 @@ Pascal implements special mixing rules for Schmidt-Wenzel and Patel-Teja (mixing
 |---------|--------|-----|--------|
 | **kij golden section search** | `KBinarioAureo` (TERMOVI) | `Kij_GoldenSearch` | **Same algorithm**: golden ratio L=0.618034 |
 | **Aij regression (activity models)** | `AijBinario` (TERMOV) | Not in VB6 (VB6 regresses kij, not Aij) | Pascal-only in this form |
-| **Objective function** | Minimize sum(abs(xi*phi_L - yi*phi_V)/(yi*phi_V)) | `Kij_Qf` | **Same type** of objective |
+| **Objective function** | Minimize sum(abs(xi*phi_L - yi*phi_V)/(yi*phi_V)) | `Kij_Qf` | **Same type** of objective, but the VB6 divides component 2 by the *liquid* fugacity (`clsQbicsMulticomp.cls:1626`). vle's `fit_kij` minimizes squared bubble-pressure errors instead (§11) |
 | **Initial estimate via polynomial** | `HayKInicial` (4th-degree fit + root finding) | `Kij_BracketMin` | Similar concept, different methods |
 | **Gaussian elimination** | `Gauss` (TERMOVI, for polynomial fitting) | `MatrizGauss` (McommonFunctions) | **Same algorithm** |
 
@@ -263,6 +263,74 @@ Pascal (TERMOV) has a full Newton-Raphson regression for activity model binary p
 
 ### Recommendation
 - **Merge**: Common data format into JSON-based component/experimental database
+
+---
+
+## 11. Results: vle against the running Ekilib (2026-12-31)
+
+The 1989 program now runs in an emulator, so its results can be compared
+directly instead of through the thesis tables. Every case uses the constants
+in Ekilib's own data bank, its tolerances at their minimum, and Poynting off
+unless noted. The cases are pinned in `python/tests/test_ekilib_comparison.py`
+and `engine/tests/ekilib_adachi.rs`.
+
+### What agrees
+
+| Case | Agreement |
+|---|---|
+| Van der Waals-Adachi, Patel-Teja-USB, polar RKS: bubble pressure | ≤ 0.01 % (Adachi after the fix below) |
+| PR up to 9 K below a critical point (CO₂/propane, 320–334 K), and a dew point | ≤ 0.012 %, the size of Ekilib's rounded 0.45727 and 0.0778 |
+| Van Laar and Margules bubble pressure (methanol/water) | to the last printed digit |
+| Wilson dew and bubble pressure | 0.02–0.04 %: vle applies Poynting whenever a liquid volume is set |
+| H and Z of vapor and liquid, six cubic EOS | ≤ 0.8 kJ/kmol; Z to four decimals |
+| k₁₂ of CO₂/butane (thesis Table 4.12) | see below |
+
+### Errors found in vle and fixed
+
+| Where | Error | Effect |
+|---|---|---|
+| `eos.rs`, van der Waals-Adachi | the last term of m was `0.654505·ω`, not `0.654505·ω³`. The VB6 port dropped the cube; `TERMOII.PAS` (`AAi`) has it | saturation pressures 4–19 % low |
+| `liquid_volume.rs`, COSTALD | `−0.042527258` for the published `−0.0427258`, copied from `clsActivityMulticomp.cls:301` | liquid volume +0.01 % at Tr = 0.7, +0.3 % at 0.98, +6 % at 0.999 |
+| `mixture.rs`, `IIVDW` | the fugacity used `kᵢⱼ + kⱼᵢ` where the derivative of the mixing rule gives `2kᵢⱼ`. Same result as the VB6 for a binary | right only for k₁₂ = k₂₁; up to 6 % in φ̂ for k = 0.12 / 0.05. Z, H and S were right |
+
+### Differences that are not errors in vle
+
+- **Scatchard-Hildebrand and Chao-Seader**: Ekilib's extra Flory-Huggins term.
+  With it added to vle's numbers all four cases agree to the last digit
+  (benzene/cyclohexane at 350 K: 0.9284 bar without, 0.9239 with, Ekilib
+  0.9239; CO₂/propane at 300 K: 36.43, 33.18, 33.18). Ekilib's "Chao-Seader"
+  is Grayson & Streed's 1963 table, so its counterpart is `grayson_streed`.
+- **Entropy**: Ekilib leaves out the ideal entropy of mixing (R·ln 2 for an
+  equimolar binary). `EntropiaIdeal` contains the term, but guards it with
+  `xx[i]` where `xx[j]` was meant, a typing error in the Pascal.
+- **k₁₂ of Table 4.12**: Ekilib minimizes the fugacity mismatch at the measured
+  x and y. That objective evaluated with vle's fugacities gives **0.1359** at
+  the 357.57 K the thesis prints and **0.1357** at the 357.77 K in Ekilib's
+  data file, where Ekilib itself answers 0.13572. The small difference between
+  the two columns of the table is therefore the temperature.
+- **Van Laar and Margules away from the temperature of the fit**: both legacy
+  programs scale Aᵢⱼ by T₁/T; vle takes the Aᵢⱼ it is given.
+
+### Known gaps in vle, not fixed yet
+
+- **Enthalpy of an activity-model liquid with a cubic vapor**: vle subtracts
+  R·T²·d ln Psat/dT, which is the heat of vaporization of an *ideal* vapor.
+  Ekilib (`TERMOIII.PAS:283-318`) multiplies it by Zᵛ − Zᴸ and adds the
+  departure of the saturated vapor. vle's K-values include φˢᵃᵗ, so its H and
+  K are inconsistent. Heat of vaporization of benzene (RKS): 3 % high at
+  0.9 bar, 9 % at 3.5 bar, 23 % at 9.7 bar. With an ideal vapor the two agree.
+- **Bubble pressure near a critical point**: for CO₂/butane (57.45 % CO₂,
+  k = 0.1357, Tc = 368.3 K) the default 200 iterations are not enough from
+  354 K up, and `bubble_pressure` reports no convergence; 2 000 are enough
+  (78.319 bar at 357.57 K, Ekilib 78.321).
+- **`fit_kij`** counts a bubble point that did not converge as a huge error, so
+  on the full Table 4.11 it settles where the points start to converge
+  (0.1138). The subset with x₁ below 0.2 is not affected.
+- **MHV1/MHV2** use the RKS constants with every EOS (as the VB6 does); with PR
+  the excess Gibbs energy given back is about 12 % low.
+- **Van Laar and Margules**: the excess enthalpy assumes Aᵢⱼ ∝ 1/T, γ does not.
+- **Virial B₁₂** averages the critical pressures; the VB6 uses Prausnitz's rule.
+- **Schmidt-Wenzel mixtures**: H and S ignore dC/dT (about 1 kJ/kmol).
 
 ---
 

@@ -309,6 +309,17 @@ pub fn family_constants(eos: CubicEos) -> FamilyConstants {
     }
 }
 
+/// Exponent m(ω) of the van der Waals-Adachi α, `α = 10^(m·(1 − Tr))`.
+/// Dimensionless, cubic in ω.
+///
+/// Ref (4): Da Silva & Báez (1989), legacy/pascal/TERMOII.PAS (`AAi`).
+/// The VB6 port (clsQbicsPure.cls:1732) lost the cube of the last term and
+/// wrote `0.654505·ω`; this crate copied that until 0.21.0, which put vapor
+/// pressures 4–19 % low.
+fn ada_m(w: f64) -> f64 {
+    0.228165 + (0.791981 + (-0.648552 + 0.654505 * w) * w) * w
+}
+
 // ===========================================================================
 // Three-parameter EOS constant helpers (M7.3) — Ref (4): Da Silva & Báez
 // (1989), legacy/pascal/TERMOII.PAS. Each helper is a pure ω→constant
@@ -568,14 +579,9 @@ pub fn alpha(eos: CubicEos, tr: f64, comp: &Component) -> f64 {
         // α = 1/Tr.
         Berth1899 => 1.0 / tr,
 
-        // van der Waals-Adachi (1984). VB6:1732. α = 10^(m·(1 − Tr)).
-        // The VB6 wrote m's linear term in two pieces
-        // (0.791981·ω + 0.654505·ω); we fold them into the single
-        // coefficient 1.446486·ω — a bit-identical result. (The split
-        // is almost certainly a transcription artifact of an intended
-        // higher-order term in the original correlation.)
+        // van der Waals-Adachi (1984): α = 10^(m·(1 − Tr)), m from `ada_m`.
         VdWAda1984 => {
-            let m = 0.228165 + 1.446486 * w - 0.648552 * w * w;
+            let m = ada_m(w);
             10f64.powf(m * (1.0 - tr))
         }
 
@@ -734,7 +740,7 @@ pub fn alpha_generic<D: DualNum<f64> + Copy>(eos: CubicEos, tr: D, comp: &Compon
         Berth1899 => tr.recip(),
         VdWAda1984 => {
             // α = 10^(m·(1 − Tr)) = exp(ln(10)·m·(1 − Tr)).
-            let m = 0.228165 + 1.446486 * w - 0.648552 * w * w;
+            let m = ada_m(w);
             ((-tr + 1.0) * (m * std::f64::consts::LN_10)).exp()
         }
         RKSGD1978 => soave(0.48508 + 1.55171 * w - 0.15613 * w * w),
@@ -877,7 +883,7 @@ pub fn d_alpha_d_tr(eos: CubicEos, tr: f64, comp: &Component) -> f64 {
         // VdWAda: α = 10^(m·(1 − Tr)) = exp(m·(1 − Tr)·ln10) →
         // dα/dTr = −m·ln(10)·α.
         VdWAda1984 => {
-            let m = 0.228165 + 1.446486 * w - 0.648552 * w * w;
+            let m = ada_m(w);
             let a = 10f64.powf(m * (1.0 - tr));
             -m * std::f64::consts::LN_10 * a
         }
